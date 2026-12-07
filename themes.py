@@ -20,13 +20,6 @@ THEMES = {
         "SUCCESS": "#30d158", "DANGER": "#ff453a", "WARNING": "#ffd60a", "INFO": "#64d2ff",
     },
 
-    "Obsidian Purple": {
-        "BG_DARK": "#09090b", "BG_PANEL": "#111113", "BG_SIDEBAR": "#0c0c0f",
-        "BG_ITEM": "#1a1a22", "BG_ITEM_SEL": "#4c1d95", "BG_HOVER": "#262637",
-        "ACCENT": "#a855f7", "ACCENT2": "#c084fc", "TEXT_PRIMARY": "#fafafa",
-        "TEXT_DIM": "#d4d4d8", "TEXT_MUTED": "#a1a1aa", "BORDER": "#2f2f35",
-        "SUCCESS": "#4ade80", "DANGER": "#fb7185", "WARNING": "#fbbf24", "INFO": "#60a5fa",
-    },
     "Midnight Gold": {
         "BG_DARK": "#0b0b0f", "BG_PANEL": "#121218", "BG_SIDEBAR": "#09090d",
         "BG_ITEM": "#1a1b22", "BG_ITEM_SEL": "#3a3218", "BG_HOVER": "#24252d",
