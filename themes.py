@@ -244,7 +244,7 @@ def build_qss() -> str:
     QTabBar::tab {{
         background: {c['BG_PANEL']}; color: {c['TEXT_DIM']};
         border: none; border-bottom: 2px solid transparent;
-        padding: 8px 16px; font-size: 12px; font-weight: 600; margin-right: 1px;
+        padding: 10px 18px; font-size: 12px; font-weight: 650; margin-right: 3px;
     }}
     QTabBar::tab:selected {{ color: {c['TEXT_PRIMARY']}; border-bottom: 2px solid {c['ACCENT']}; background: {c['BG_DARK']}; }}
     QTabBar::tab:hover:!selected {{ color: {c['TEXT_PRIMARY']}; background: {c['BG_HOVER']}; }}
@@ -258,7 +258,7 @@ def build_qss() -> str:
     QToolBar QToolButton:disabled{{ color: {c['TEXT_MUTED']}; }}
     QLineEdit {{
         background: {c['BG_ITEM']}; color: {c['TEXT_PRIMARY']};
-        border: 1px solid {c['BORDER']}; border-radius: 6px; padding: 5px 10px;
+        border: 1px solid {c['BORDER']}; border-radius: 9px; padding: 8px 12px;
         selection-background-color: {c['ACCENT']};
     }}
     QLineEdit:focus {{ border-color: {c['ACCENT']}; }}
@@ -268,7 +268,7 @@ def build_qss() -> str:
     one consistent control language. */
     QComboBox {{
         background: {c['BG_ITEM']}; color: {c['TEXT_PRIMARY']};
-        border: 1px solid {c['BORDER']}; border-radius: 6px; padding: 5px 10px; min-width: 110px;
+        border: 1px solid {c['BORDER']}; border-radius: 9px; padding: 8px 12px; min-width: 110px;
     }}
     QComboBox:hover {{ border-color: {c['TEXT_MUTED']}; background: {c['BG_HOVER']}; }}
     QComboBox:focus {{ border: 1px solid {c['ACCENT']}; }}
@@ -365,7 +365,7 @@ def build_qss() -> str:
     QProgressBar::chunk {{ background: {c['ACCENT']}; border-radius: 3px; }}
     QPushButton {{
         background: {c['BG_ITEM']}; color: {c['TEXT_PRIMARY']};
-        border: 1px solid {c['BORDER']}; border-radius: 6px; padding: 5px 12px; font-size: 12px;
+        border: 1px solid {c['BORDER']}; border-radius: 9px; padding: 7px 14px; font-size: 12px;
     }}
     QPushButton:hover   {{ background: {c['BG_HOVER']}; border-color: {c['ACCENT']}; }}
     QPushButton:pressed {{ background: {c['BG_ITEM_SEL']}; }}
