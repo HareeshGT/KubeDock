@@ -82,7 +82,7 @@ from db import get_all_settings, set_settings
 
 T = {}
 
-CURRENT_THEME = "Obsidian Purple"
+CURRENT_THEME = "Aether Grid"
 
 
 def save_settings(**extra):

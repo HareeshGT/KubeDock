@@ -63,18 +63,18 @@ class UIMixin:
     def _build_ui(self):
       # ── Toolbar (plain QWidget — avoids QToolBar proxy glitches) ──
       tb_widget = QWidget()
-      tb_widget.setFixedHeight(44)
+      tb_widget.setFixedHeight(56)
       self._toolbar = tb_widget
       tb = QHBoxLayout(tb_widget)
-      tb.setContentsMargins(8, 0, 8, 0)
-      tb.setSpacing(4)
+      tb.setContentsMargins(14, 0, 14, 0)
+      tb.setSpacing(7)
 
       def _tbtn(text, tooltip="", checkable=False, width=None):
         b = QPushButton()
         apply_text_icon(b, text)
         b.setToolTip(tooltip)
         b.setStyleSheet("padding: 4px 10px;")
-        b.setFixedHeight(28)
+        b.setFixedHeight(34)
         if checkable:
           b.setCheckable(True)
         if width:
@@ -98,7 +98,7 @@ class UIMixin:
             set_icon(b, name, size=16)
           b.setText("")
         b.setToolTip(tooltip)
-        b.setFixedSize(30, 28)
+        b.setFixedSize(34, 34)
         b.setStyleSheet("padding: 0; font-size: 14px;")
         if checkable:
           b.setCheckable(True)
@@ -135,15 +135,15 @@ class UIMixin:
       sep1 = _sep(); tb.addWidget(sep1); self._fm_seps.append(sep1)
 
       self.addr_bar = QLineEdit()
-      self.addr_bar.setPlaceholderText("Path…")
+      self.addr_bar.setPlaceholderText("Navigate to remote path…")
       self.addr_bar.returnPressed.connect(self._navigate_addr)
       tb.addWidget(self.addr_bar, 3)
       sep2 = _sep(); tb.addWidget(sep2); self._fm_seps.append(sep2)
 
       self.search_bar = QLineEdit()
-      self.search_bar.setPlaceholderText("Filter…")
+      self.search_bar.setPlaceholderText("Filter files…")
       self.search_bar.textChanged.connect(self._filter_list)
-      self.search_bar.setFixedWidth(140)
+      self.search_bar.setFixedWidth(180)
       tb.addWidget(self.search_bar)
       sep3 = _sep(); tb.addWidget(sep3); self._fm_seps.append(sep3)
 
