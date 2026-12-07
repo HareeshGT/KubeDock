@@ -434,6 +434,39 @@ def build_qss() -> str:
     QLabel#page_title {{ color: {c['TEXT_PRIMARY']}; font-size: 22px; font-weight: 700; }}
     QLabel#section_header {{ color: {c['TEXT_PRIMARY']}; font-size: 15px; font-weight: 700; }}
     QLabel#secondary_text {{ color: {c['TEXT_DIM']}; font-size: 11px; }}
+    /* Aether Grid dashboard surfaces: a luminous cluster summary above
+       quiet, consistent cards. Object names are shared by every theme. */
+    QFrame#dash_overview {{
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 {c['BG_PANEL']}, stop:1 {rgba(c['ACCENT'], 0.12)});
+        border: 1px solid {rgba(c['ACCENT'], 0.42)};
+        border-radius: 14px;
+    }}
+    QFrame#dash_card {{
+        background: {c['BG_PANEL']};
+        border: 1px solid {c['BORDER']};
+        border-radius: 12px;
+    }}
+    QFrame#process_metric_tile, QFrame#ftp_metric_tile,
+    QFrame#k8s_summary_tile, QFrame#app_connection_tile {{
+        background: {c['BG_ITEM']};
+        border: 1px solid {c['BORDER']};
+        border-radius: 10px;
+    }}
+    QWidget#dashboard_view_bar {{
+        background: {c['BG_DARK']};
+        border-bottom: 1px solid {c['BORDER']};
+    }}
+    QWidget#context_group {{
+        background: {c['BG_ITEM']};
+        border: 1px solid {c['BORDER']};
+        border-radius: 10px;
+    }}
+    QFrame#dash_card:hover, QFrame#process_metric_tile:hover,
+    QFrame#ftp_metric_tile:hover, QFrame#k8s_summary_tile:hover,
+    QFrame#app_connection_tile:hover {{
+        border-color: {rgba(c['ACCENT'], 0.62)};
+    }}
     QScrollArea#recent_scroll {{
         background: transparent; border: none;
     }}
