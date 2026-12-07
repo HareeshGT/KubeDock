@@ -339,9 +339,21 @@ class DockerTab(QWidget):
     root.setSpacing(8)
 
     top = QHBoxLayout()
+    top.setSpacing(12)
+    heading = QVBoxLayout()
+    heading.setContentsMargins(0, 0, 0, 0)
+    heading.setSpacing(2)
     self.title = QLabel("Docker")
-    top.addWidget(self.title)
+    self.title.setObjectName("page_title")
+    self.subtitle = QLabel("Containers, images, volumes and networks on the connected host")
+    self.subtitle.setObjectName("secondary_text")
+    heading.addWidget(self.title)
+    heading.addWidget(self.subtitle)
+    top.addLayout(heading)
     top.addStretch()
+    self.engine_state = QLabel("REMOTE ENGINE")
+    self.engine_state.setObjectName("docker_engine_state")
+    top.addWidget(self.engine_state)
     self.auto_chk = QCheckBox("Auto-refresh")
     self.auto_chk.toggled.connect(self._on_auto_toggled)
     top.addWidget(self.auto_chk)
@@ -458,7 +470,14 @@ class DockerTab(QWidget):
 
   def _restyle(self):
     self.title.setStyleSheet(
-      "color: {}; font-size: 16px; font-weight: 700;".format(T["TEXT_PRIMARY"]))
+      "color: {}; font-size: 22px; font-weight: 750;".format(T["TEXT_PRIMARY"]))
+    self.subtitle.setStyleSheet(
+      "color: {}; font-size: 11px;".format(T["TEXT_MUTED"]))
+    self.engine_state.setStyleSheet(
+      "background: {}; color: {}; border: 1px solid {}; "
+      "border-radius: 8px; padding: 4px 9px; font-size: 9px; font-weight: 800; "
+      "letter-spacing: 0.8px;".format(
+        T["BG_ITEM"], T["ACCENT2"], T["BORDER"]))
     set_icon(self.refresh_btn, "refresh", T["TEXT_DIM"], 14)
     self.auto_chk.setStyleSheet("color: {};".format(T["TEXT_DIM"]))
     self._style_banner(self._banner_error)
