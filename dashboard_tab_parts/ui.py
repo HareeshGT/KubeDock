@@ -70,7 +70,8 @@ class DashboardUIMixin:
       # Compact operational summary: this is driven by the same Kubernetes
       # snapshot as the detailed sections below, never by synthetic values.
       self.overview_card = QFrame()
-      self.overview_card.setObjectName("dash_overview")\n      self.overview_card.setMinimumHeight(86)
+      self.overview_card.setObjectName("dash_overview")
+      self.overview_card.setMinimumHeight(86)
       overview_layout = QVBoxLayout(self.overview_card)
       overview_layout.setContentsMargins(20, 16, 20, 16)
       overview_layout.setSpacing(4)
