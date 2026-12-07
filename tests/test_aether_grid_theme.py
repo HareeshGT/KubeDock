@@ -1,6 +1,6 @@
 """Regression tests for KubeDock's signature Aether Grid visual theme."""
 
-from themes import THEMES, T, apply_theme_vars, build_qss
+import themes
 
 
 def test_aether_grid_is_a_complete_first_class_theme():
@@ -9,27 +9,29 @@ def test_aether_grid_is_a_complete_first_class_theme():
         "BG_HOVER", "ACCENT", "ACCENT2", "TEXT_PRIMARY", "TEXT_DIM",
         "TEXT_MUTED", "BORDER", "SUCCESS", "DANGER", "WARNING", "INFO",
     }
-    assert "Aether Grid" in THEMES
-    assert required <= set(THEMES["Aether Grid"])
+    assert "Aether Grid" in themes.THEMES
+    assert required <= set(themes.THEMES["Aether Grid"])
 
 
 def test_aether_grid_applies_its_actual_palette():
-    previous = next((name for name, palette in THEMES.items() if palette == T), "App Default")
+    previous = themes.CURRENT_THEME
     try:
-        apply_theme_vars("Aether Grid")
-        assert T["BG_DARK"] == "#080D18"
-        assert T["ACCENT"] == "#8B7CFF"
-        assert T["ACCENT2"] == "#5DE4D0"
-        qss = build_qss()
+        themes.apply_theme_vars("Aether Grid")
+        assert themes.T["BG_DARK"] == "#080D18"
+        assert themes.T["ACCENT"] == "#8B7CFF"
+        assert themes.T["ACCENT2"] == "#5DE4D0"
+        qss = themes.build_qss()
         assert "#080D18" in qss
         assert "#8B7CFF" in qss
+        assert "QFrame#dash_overview" in qss
     finally:
-        apply_theme_vars(previous)
+        themes.apply_theme_vars(previous)
 
 
 def test_legacy_obsidian_purple_preference_migrates_to_aether_grid():
-    apply_theme_vars("Obsidian Purple")
+    previous = themes.CURRENT_THEME
     try:
-        assert T == THEMES["Aether Grid"]
+        themes.apply_theme_vars("Obsidian Purple")
+        assert themes.T == themes.THEMES["Aether Grid"]
     finally:
-        apply_theme_vars("App Default")
+        themes.apply_theme_vars(previous)
