@@ -87,9 +87,9 @@ class NavRail(QFrame):
         footer_layout = QVBoxLayout(self.footer)
         footer_layout.setContentsMargins(12, 11, 12, 11)
         footer_layout.setSpacing(5)
-        self.footer_status = QLabel("●  READY TO CONNECT")
+        self.footer_status = QLabel("✦  DEVOPS WORKSPACE")
         self.footer_status.setObjectName("kd_rail_status")
-        self.footer_caption = QLabel("Secure infrastructure workspace")
+        self.footer_caption = QLabel("SSH  •  Kubernetes  •  Docker")
         self.footer_caption.setObjectName("kd_rail_caption")
         footer_layout.addWidget(self.footer_status)
         footer_layout.addWidget(self.footer_caption)
@@ -160,7 +160,7 @@ class NavRail(QFrame):
                 "letter-spacing: 1.4px; padding: 0 5px 7px;"
             )
         self.footer_status.setStyleSheet(
-            f"color: {T['SUCCESS']}; font-size: 9px; font-weight: 800; letter-spacing: 0.7px;"
+            f"color: {T['ACCENT2']}; font-size: 9px; font-weight: 800; letter-spacing: 0.7px;"
         )
         self.footer_caption.setStyleSheet(
             f"color: {T['TEXT_MUTED']}; font-size: 9px;"
