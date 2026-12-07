@@ -4,6 +4,17 @@ import re
 
 # ─── Theme palette definitions ────────────────────────────────
 THEMES = {
+    # KubeDock's signature command-center palette: deep ink surfaces with
+    # electric violet and glacier-cyan accents. Kept as a first-class theme
+    # so the selected name and the actual rendered palette cannot diverge.
+    "Aether Grid": {
+        "BG_DARK": "#080D18", "BG_PANEL": "#101A2B", "BG_SIDEBAR": "#0B1322",
+        "BG_ITEM": "#16243A", "BG_ITEM_SEL": "#253B61", "BG_HOVER": "#1C2D49",
+        "ACCENT": "#8B7CFF", "ACCENT2": "#5DE4D0", "TEXT_PRIMARY": "#F1F5FF",
+        "TEXT_DIM": "#B1BED5", "TEXT_MUTED": "#7486A5", "BORDER": "#263854",
+        "SUCCESS": "#45D6A2", "DANGER": "#FF6B83", "WARNING": "#F6C66B", "INFO": "#66B9FF",
+    },
+
     "App Default": {
         "BG_DARK": "#1e1e2e", "BG_PANEL": "#252535", "BG_SIDEBAR": "#1a1a28",
         "BG_ITEM": "#2a2a3e", "BG_ITEM_SEL": "#3d3d6b", "BG_HOVER": "#32324a",
