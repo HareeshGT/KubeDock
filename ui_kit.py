@@ -20,7 +20,7 @@ from themes import T, rgba  # rgba re-exported for callers
 RADIUS = 6
 RADIUS_CARD = 8
 
-FS_PAGE, FS_SECTION, FS_CARD, FS_BODY, FS_SMALL = 22, 15, 13, 12, 11
+FS_PAGE, FS_SECTION, FS_CARD, FS_BODY, FS_SMALL = 25, 16, 13, 12, 10
 
 
 # ─── Color helpers ────────────────────────────────────────────
@@ -60,7 +60,7 @@ def pill_qss(color: str) -> str:
   return (
     f"background: {rgba(color, 0.14)}; color: {color}; "
     f"border: 1px solid {rgba(color, 0.35)}; border-radius: {RADIUS + 3}px; "
-    f"padding: 1px 8px; font-size: {FS_SMALL}px; font-weight: 600;"
+    f"padding: 3px 9px; font-size: {FS_SMALL}px; font-weight: 700;"
   )
 
 

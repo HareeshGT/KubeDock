@@ -4,6 +4,17 @@ import re
 
 # ─── Theme palette definitions ────────────────────────────────
 THEMES = {
+    # KubeDock's signature command-center palette: deep ink surfaces with
+    # electric violet and glacier-cyan accents. Kept as a first-class theme
+    # so the selected name and the actual rendered palette cannot diverge.
+    "Aether Grid": {
+        "BG_DARK": "#080D18", "BG_PANEL": "#101A2B", "BG_SIDEBAR": "#0B1322",
+        "BG_ITEM": "#16243A", "BG_ITEM_SEL": "#253B61", "BG_HOVER": "#1C2D49",
+        "ACCENT": "#8B7CFF", "ACCENT2": "#5DE4D0", "TEXT_PRIMARY": "#F1F5FF",
+        "TEXT_DIM": "#B1BED5", "TEXT_MUTED": "#7486A5", "BORDER": "#263854",
+        "SUCCESS": "#45D6A2", "DANGER": "#FF6B83", "WARNING": "#F6C66B", "INFO": "#66B9FF",
+    },
+
     "App Default": {
         "BG_DARK": "#1e1e2e", "BG_PANEL": "#252535", "BG_SIDEBAR": "#1a1a28",
         "BG_ITEM": "#2a2a3e", "BG_ITEM_SEL": "#3d3d6b", "BG_HOVER": "#32324a",
@@ -20,13 +31,6 @@ THEMES = {
         "SUCCESS": "#30d158", "DANGER": "#ff453a", "WARNING": "#ffd60a", "INFO": "#64d2ff",
     },
 
-    "Obsidian Purple": {
-        "BG_DARK": "#09090b", "BG_PANEL": "#111113", "BG_SIDEBAR": "#0c0c0f",
-        "BG_ITEM": "#1a1a22", "BG_ITEM_SEL": "#4c1d95", "BG_HOVER": "#262637",
-        "ACCENT": "#a855f7", "ACCENT2": "#c084fc", "TEXT_PRIMARY": "#fafafa",
-        "TEXT_DIM": "#d4d4d8", "TEXT_MUTED": "#a1a1aa", "BORDER": "#2f2f35",
-        "SUCCESS": "#4ade80", "DANGER": "#fb7185", "WARNING": "#fbbf24", "INFO": "#60a5fa",
-    },
     "Midnight Gold": {
         "BG_DARK": "#0b0b0f", "BG_PANEL": "#121218", "BG_SIDEBAR": "#09090d",
         "BG_ITEM": "#1a1b22", "BG_ITEM_SEL": "#3a3218", "BG_HOVER": "#24252d",
@@ -82,7 +86,7 @@ from db import get_all_settings, set_settings
 
 T = {}
 
-CURRENT_THEME = "Obsidian Purple"
+CURRENT_THEME = "Aether Grid"
 
 
 def save_settings(**extra):
@@ -116,6 +120,8 @@ def apply_theme_vars(theme_name: str):
     application startup.
     """
     global CURRENT_THEME
+    if theme_name == "Obsidian Purple":
+        theme_name = "Aether Grid"
     if theme_name not in THEMES:
         theme_name = "App Default"
     CURRENT_THEME = theme_name
@@ -249,7 +255,7 @@ def build_qss() -> str:
     QTabBar::tab {{
         background: {c['BG_PANEL']}; color: {c['TEXT_DIM']};
         border: none; border-bottom: 2px solid transparent;
-        padding: 8px 16px; font-size: 12px; font-weight: 600; margin-right: 1px;
+        padding: 10px 18px; font-size: 12px; font-weight: 650; margin-right: 3px;
     }}
     QTabBar::tab:selected {{ color: {c['TEXT_PRIMARY']}; border-bottom: 2px solid {c['ACCENT']}; background: {c['BG_DARK']}; }}
     QTabBar::tab:hover:!selected {{ color: {c['TEXT_PRIMARY']}; background: {c['BG_HOVER']}; }}
@@ -263,7 +269,7 @@ def build_qss() -> str:
     QToolBar QToolButton:disabled{{ color: {c['TEXT_MUTED']}; }}
     QLineEdit {{
         background: {c['BG_ITEM']}; color: {c['TEXT_PRIMARY']};
-        border: 1px solid {c['BORDER']}; border-radius: 6px; padding: 5px 10px;
+        border: 1px solid {c['BORDER']}; border-radius: 9px; padding: 8px 12px;
         selection-background-color: {c['ACCENT']};
     }}
     QLineEdit:focus {{ border-color: {c['ACCENT']}; }}
@@ -273,7 +279,7 @@ def build_qss() -> str:
     one consistent control language. */
     QComboBox {{
         background: {c['BG_ITEM']}; color: {c['TEXT_PRIMARY']};
-        border: 1px solid {c['BORDER']}; border-radius: 6px; padding: 5px 10px; min-width: 110px;
+        border: 1px solid {c['BORDER']}; border-radius: 9px; padding: 8px 12px; min-width: 110px;
     }}
     QComboBox:hover {{ border-color: {c['TEXT_MUTED']}; background: {c['BG_HOVER']}; }}
     QComboBox:focus {{ border: 1px solid {c['ACCENT']}; }}
@@ -370,7 +376,7 @@ def build_qss() -> str:
     QProgressBar::chunk {{ background: {c['ACCENT']}; border-radius: 3px; }}
     QPushButton {{
         background: {c['BG_ITEM']}; color: {c['TEXT_PRIMARY']};
-        border: 1px solid {c['BORDER']}; border-radius: 6px; padding: 5px 12px; font-size: 12px;
+        border: 1px solid {c['BORDER']}; border-radius: 9px; padding: 7px 14px; font-size: 12px;
     }}
     QPushButton:hover   {{ background: {c['BG_HOVER']}; border-color: {c['ACCENT']}; }}
     QPushButton:pressed {{ background: {c['BG_ITEM_SEL']}; }}
@@ -428,6 +434,39 @@ def build_qss() -> str:
     QLabel#page_title {{ color: {c['TEXT_PRIMARY']}; font-size: 22px; font-weight: 700; }}
     QLabel#section_header {{ color: {c['TEXT_PRIMARY']}; font-size: 15px; font-weight: 700; }}
     QLabel#secondary_text {{ color: {c['TEXT_DIM']}; font-size: 11px; }}
+    /* Aether Grid dashboard surfaces: a luminous cluster summary above
+       quiet, consistent cards. Object names are shared by every theme. */
+    QFrame#dash_overview {{
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 {c['BG_PANEL']}, stop:1 {rgba(c['ACCENT'], 0.12)});
+        border: 1px solid {rgba(c['ACCENT'], 0.42)};
+        border-radius: 14px;
+    }}
+    QFrame#dash_card {{
+        background: {c['BG_PANEL']};
+        border: 1px solid {c['BORDER']};
+        border-radius: 12px;
+    }}
+    QFrame#process_metric_tile, QFrame#ftp_metric_tile,
+    QFrame#k8s_summary_tile, QFrame#app_connection_tile {{
+        background: {c['BG_ITEM']};
+        border: 1px solid {c['BORDER']};
+        border-radius: 10px;
+    }}
+    QWidget#dashboard_view_bar {{
+        background: {c['BG_DARK']};
+        border-bottom: 1px solid {c['BORDER']};
+    }}
+    QWidget#context_group {{
+        background: {c['BG_ITEM']};
+        border: 1px solid {c['BORDER']};
+        border-radius: 10px;
+    }}
+    QFrame#dash_card:hover, QFrame#process_metric_tile:hover,
+    QFrame#ftp_metric_tile:hover, QFrame#k8s_summary_tile:hover,
+    QFrame#app_connection_tile:hover {{
+        border-color: {rgba(c['ACCENT'], 0.62)};
+    }}
     QScrollArea#recent_scroll {{
         background: transparent; border: none;
     }}
