@@ -109,6 +109,8 @@ def apply_theme_vars(theme_name: str):
     application startup.
     """
     global CURRENT_THEME
+    if theme_name == "Obsidian Purple":
+        theme_name = "Aether Grid"
     if theme_name not in THEMES:
         theme_name = "App Default"
     CURRENT_THEME = theme_name
