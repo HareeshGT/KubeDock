@@ -34,7 +34,7 @@ class NavRail(QFrame):
         self._buttons = {}
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 18, 12, 12)
+        lay.setContentsMargins(10, 18, 10, 12)
         lay.setSpacing(4)
 
         brand_row = QHBoxLayout()
