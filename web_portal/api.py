@@ -5,6 +5,7 @@ import hmac
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import shlex
 import sqlite3
@@ -132,6 +133,36 @@ def _remote_root(connection_id: str, sftp) -> str:
     return sftp.normalize(".")
 
 
+def _safe_sftp_path(sftp, path: str, root: str, *, allow_missing: bool = False) -> str:
+    candidate = safe_remote_path(path, root)
+    try:
+        # Resolve existing symlinks on the remote host before authorizing access.
+        resolved = sftp.normalize(candidate)
+        return safe_remote_path(resolved, root)
+    except OSError:
+        if not allow_missing:
+            raise
+        parent, name = posixpath.split(candidate)
+        resolved_parent = safe_remote_path(sftp.normalize(parent or root), root)
+        if not name or name in {".", ".."}:
+            raise UnsafeOperation("Invalid destination path")
+        return posixpath.join(resolved_parent, name)
+
+
+_PROTECTED_NAMESPACES = {
+    "kube-system", "kube-public", "kube-node-lease",
+    "openshift", "openshift-apiserver", "openshift-etcd",
+    "istio-system", "linkerd",
+}
+
+
+def _ensure_mutable_namespace(namespace: str) -> str:
+    namespace = _resource_name(namespace)
+    if namespace in _PROTECTED_NAMESPACES or namespace.startswith("openshift-"):
+        raise HTTPException(403, "Operations on protected system namespaces are blocked")
+    return namespace
+
+
 @router.get("/health")
 def health():
     return {
@@ -211,7 +242,7 @@ def scale_deployment(name: str, connection_id: str, payload: ScaleRequest):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
     name = _resource_name(name)
-    namespace = _resource_name(payload.namespace)
+    namespace = _ensure_mutable_namespace(payload.namespace)
     command = (
         f"kubectl -n {shlex.quote(namespace)} scale deployment "
         f"{shlex.quote(name)} --replicas={payload.replicas}"
@@ -229,7 +260,7 @@ def scale_deployment(name: str, connection_id: str, payload: ScaleRequest):
 def delete_pod(name: str, connection_id: str, namespace: str = "default", payload: ConfirmRequest = ConfirmRequest()):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
-    name, namespace = _resource_name(name), _resource_name(namespace)
+    name, namespace = _resource_name(name), _ensure_mutable_namespace(namespace)
     try:
         output = _run(connection_id, f"kubectl -n {shlex.quote(namespace)} delete pod {shlex.quote(name)} --wait=false", timeout=60)
         _audit(connection_id, "kubernetes", "delete-pod", f"{namespace}/{name}", "succeeded")
@@ -289,7 +320,7 @@ def list_files(connection_id: str, path: str = ""):
         connection, sftp = runtime.sftp(connection_id)
         try:
             root = _remote_root(connection_id, sftp)
-            target = safe_remote_path(path, root)
+            target = _safe_sftp_path(sftp, path, root)
             entries = []
             for item in sftp.listdir_attr(target):
                 entries.append({
@@ -316,7 +347,7 @@ def read_file(connection_id: str, path: str):
     _connection(connection_id)
     connection, sftp = runtime.sftp(connection_id)
     try:
-        target = safe_remote_path(path, _remote_root(connection_id, sftp))
+        target = _safe_sftp_path(sftp, path, _remote_root(connection_id, sftp))
         info = sftp.stat(target)
         if info.st_size > 2_000_000:
             raise HTTPException(413, "File is larger than the 2 MB editor limit")
@@ -340,7 +371,7 @@ def write_file(connection_id: str, payload: FileWriteRequest):
     _connection(connection_id)
     connection, sftp = runtime.sftp(connection_id)
     try:
-        target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
+        target = _safe_sftp_path(sftp, payload.path, _remote_root(connection_id, sftp), allow_missing=True)
         with sftp.open(target, "wb") as handle:
             handle.write(payload.content.encode("utf-8"))
         _audit(connection_id, "files", "write", target, "succeeded")
@@ -358,7 +389,7 @@ def write_file(connection_id: str, payload: FileWriteRequest):
 def make_directory(connection_id: str, payload: FilePathRequest):
     connection, sftp = runtime.sftp(connection_id)
     try:
-        target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
+        target = _safe_sftp_path(sftp, payload.path, _remote_root(connection_id, sftp), allow_missing=True)
         sftp.mkdir(target)
         _audit(connection_id, "files", "mkdir", target, "succeeded")
         return {"path": target}
@@ -396,8 +427,8 @@ def rename_file(connection_id: str, payload: RenameRequest, confirm: bool = Fals
     connection, sftp = runtime.sftp(connection_id)
     try:
         root = _remote_root(connection_id, sftp)
-        source = safe_remote_path(payload.source, root)
-        destination = safe_remote_path(payload.destination, root)
+        source = _safe_sftp_path(sftp, payload.source, root)
+        destination = _safe_sftp_path(sftp, payload.destination, root, allow_missing=True)
         sftp.rename(source, destination)
         _audit(connection_id, "files", "rename", f"{source} -> {destination}", "succeeded")
         return {"source": source, "destination": destination}
