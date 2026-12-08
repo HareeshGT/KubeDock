@@ -208,27 +208,71 @@
   async function renderFiles(){
     if(!requireHost()){content.innerHTML=heading("File Manager","Connect to a host to browse remote files.")+empty("No host connected","Remote file access requires an SSH session.");return;}
     content.innerHTML=heading("Remote file manager","Browse and edit UTF-8 files within the configured server-side root.")+
-      '<div class="toolbar"><input id="file-path" placeholder="Remote path" value="'+esc(state.filePath)+'"><button class="button button-primary" id="file-go">Open path</button><button class="button" id="file-up">Parent</button><button class="button" id="file-mkdir">＋ Folder</button></div><section class="panel"><div class="panel-head"><div><h2>Remote directory</h2><p id="file-current-path">Loading…</p></div><button class="button button-xs" id="file-refresh">Refresh</button></div><div id="file-results">'+empty("Loading","Reading remote directory…")+'</div></section><p class="footer-note">Directory deletion is disabled. Text editor is limited to UTF-8 files up to 2 MB. File root is controlled by KUBEDOCK_REMOTE_FILE_ROOT or defaults to the remote user's home directory.</p>';
+      '<div class="toolbar"><input id="file-path" placeholder="Remote path" value="'+esc(state.filePath)+'"><button class="button button-primary" id="file-go">Open path</button><button class="button" id="file-up">Parent</button><button class="button" id="file-mkdir">＋ Folder</button><input type="file" id="file-upload-input" class="hidden"><button class="button" id="file-upload">Upload file</button><input id="file-search" placeholder="Search file names"><button class="button" id="file-search-go">Search</button></div><section class="panel"><div class="panel-head"><div><h2>Remote directory</h2><p id="file-current-path">Loading…</p></div><button class="button button-xs" id="file-refresh">Refresh</button></div><div id="file-results">'+empty("Loading","Reading remote directory…")+'</div></section><p class="footer-note">Directory deletion is disabled. Text editor is limited to UTF-8 files up to 2 MB. File root is controlled by KUBEDOCK_REMOTE_FILE_ROOT or defaults to the remote user's home directory.</p>';
     $("#file-go").addEventListener("click",()=>{state.filePath=$("#file-path").value;loadFiles();});
     $("#file-path").addEventListener("keydown",e=>{if(e.key==="Enter"){state.filePath=e.target.value;loadFiles();}});
     $("#file-up").addEventListener("click",()=>{if(state.filePath===state.fileRoot)return;const p=state.filePath.replace(/\/$/,"").split("/");p.pop();const parent=p.join("/")||"/";state.filePath=parent.length<state.fileRoot.length?state.fileRoot:parent;loadFiles();});
     $("#file-refresh").addEventListener("click",loadFiles);
     $("#file-mkdir").addEventListener("click",makeFolder);
+    $("#file-upload").addEventListener("click",()=>$("#file-upload-input").click());
+    $("#file-upload-input").addEventListener("change",uploadFile);
+    $("#file-search-go").addEventListener("click",searchFiles);
+    $("#file-search").addEventListener("keydown",e=>{if(e.key==="Enter")searchFiles();});
     await loadFiles();
   }
   async function loadFiles(){
     $("#file-results").innerHTML='<div class="empty">Loading directory…</div>';
     try{const d=await api("/api/files?"+query({connection_id:active(),path:state.filePath}));state.filePath=d.path;state.fileRoot=d.root;$("#file-path").value=d.path;$("#file-current-path").textContent=d.path;
       if(!d.items.length){$("#file-results").innerHTML=empty("Empty directory","There are no visible entries in this directory.");return;}
-      $("#file-results").innerHTML='<div class="file-list">'+d.items.map(x=>'<div class="file-row"><span>'+(x.is_dir?"📁":"▤")+'</span><div class="file-name"><button data-open-file="'+esc(x.path)+'" data-dir="'+(x.is_dir?"1":"0")+'">'+esc(x.name)+'</button></div><span class="file-meta">'+(x.is_dir?"Directory":formatBytes(x.size))+'</span><div class="table-actions">'+(x.is_dir?'':'<button class="button button-xs" data-edit-file="'+esc(x.path)+'">Edit</button><button class="button button-xs button-danger" data-delete-file="'+esc(x.path)+'">Delete</button>')+'</div></div>').join("")+'</div>';
+      $("#file-results").innerHTML='<div class="file-list">'+d.items.map(x=>'<div class="file-row"><span>'+(x.is_dir?"📁":"▤")+'</span><div class="file-name"><button data-open-file="'+esc(x.path)+'" data-dir="'+(x.is_dir?"1":"0")+'">'+esc(x.name)+'</button></div><span class="file-meta">'+(x.is_dir?"Directory":formatBytes(x.size))+'</span><div class="table-actions">'+(x.is_dir?'':'<button class="button button-xs" data-edit-file="'+esc(x.path)+'">Edit</button><button class="button button-xs" data-download-file="'+esc(x.path)+'">Download</button><button class="button button-xs" data-rename-file="'+esc(x.path)+'">Rename</button><button class="button button-xs button-danger" data-delete-file="'+esc(x.path)+'">Delete</button>')+'</div></div>').join("")+'</div>';
       $("#file-results").querySelectorAll("[data-open-file]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.dir==="1"){state.filePath=b.dataset.openFile;loadFiles();}else openEditor(b.dataset.openFile);}));
       $("#file-results").querySelectorAll("[data-edit-file]").forEach(b=>b.addEventListener("click",()=>openEditor(b.dataset.editFile)));
       $("#file-results").querySelectorAll("[data-delete-file]").forEach(b=>b.addEventListener("click",()=>deleteFile(b.dataset.deleteFile)));
+      $("#file-results").querySelectorAll("[data-download-file]").forEach(b=>b.addEventListener("click",()=>downloadFile(b.dataset.downloadFile)));
+      $("#file-results").querySelectorAll("[data-rename-file]").forEach(b=>b.addEventListener("click",()=>renameFile(b.dataset.renameFile)));
     }catch(e){$("#file-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
   function formatBytes(n){if(!n)return"0 B";const u=["B","KB","MB","GB"];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),3);return (n/Math.pow(1024,i)).toFixed(i?1:0)+" "+u[i];}
   async function openEditor(path){try{const d=await api("/api/files/read?"+query({connection_id:active(),path}));state.editingPath=d.path;$("#editor-title").textContent=d.path;$("#editor-content").value=d.content;$("#editor-dialog").showModal();}catch(e){toast(e.message,true);}}
   $("#editor-form").addEventListener("submit",async e=>{e.preventDefault();if(!confirm("Save changes to "+state.editingPath+" on the remote host?"))return;try{await api("/api/files/write?"+query({connection_id:active()}),{method:"POST",body:{path:state.editingPath,content:$("#editor-content").value}});$("#editor-dialog").close();toast("Remote file saved.");await loadFiles();}catch(err){toast(err.message,true);}});
+  async function uploadFile(event){
+    const file=event.target.files?.[0];event.target.value="";if(!file)return;
+    if(file.size>8_000_000){toast("Uploads are limited to 8 MB.",true);return;}
+    const path=(state.filePath.replace(/\/$/,"")+"/"+file.name).replace(/^\/\//,"/");
+    if(!confirm("Upload "+file.name+" to "+path+"? An existing file will be overwritten."))return;
+    try{
+      const bytes=new Uint8Array(await file.arrayBuffer());let binary="";
+      for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+      await api("/api/files/upload?"+query({connection_id:active()}),{method:"POST",body:{path,content_base64:btoa(binary)}});
+      toast("File uploaded.");await loadFiles();
+    }catch(e){toast(e.message,true);}
+  }
+  async function downloadFile(path){
+    try{
+      const d=await api("/api/files/download?"+query({connection_id:active(),path}));
+      const binary=atob(d.content_base64),bytes=new Uint8Array(binary.length);
+      for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+      const blob=new Blob([bytes]);const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=path.split("/").pop();a.click();URL.revokeObjectURL(url);
+    }catch(e){toast(e.message,true);}
+  }
+  async function renameFile(path){
+    const name=prompt("New file name or destination path:",path);if(!name||name===path)return;
+    if(!confirm("Rename "+path+" to "+name+"?"))return;
+    try{await api("/api/files/rename?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{source:path,destination:name}});toast("File renamed.");await loadFiles();}catch(e){toast(e.message,true);}
+  }
+  async function searchFiles(){
+    const q=$("#file-search").value.trim();if(!q)return loadFiles();
+    $("#file-results").innerHTML='<div class="empty">Searching remote file names…</div>';
+    try{
+      const d=await api("/api/files/search?"+query({connection_id:active(),q,path:state.filePath,limit:200}));
+      $("#file-current-path").textContent="Search results · "+d.visited+" entries scanned"+(d.truncated?" · capped":"");
+      if(!d.items.length){$("#file-results").innerHTML=empty("No matches","No file names matched your search.");return;}
+      $("#file-results").innerHTML='<div class="file-list">'+d.items.map(x=>'<div class="file-row"><span>'+(x.is_dir?"📁":"▤")+'</span><div class="file-name"><button data-search-open="'+esc(x.path)+'" data-dir="'+(x.is_dir?"1":"0")+'">'+esc(x.path)+'</button></div><span class="file-meta">'+(x.is_dir?"Directory":formatBytes(x.size))+'</span><div class="table-actions">'+(x.is_dir?'':'<button class="button button-xs" data-edit-file="'+esc(x.path)+'">Edit</button><button class="button button-xs" data-download-file="'+esc(x.path)+'">Download</button>')+'</div></div>').join("")+'</div>';
+      $("#file-results").querySelectorAll("[data-search-open]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.dir==="1"){state.filePath=b.dataset.searchOpen;loadFiles();}else openEditor(b.dataset.searchOpen);}));
+      $("#file-results").querySelectorAll("[data-edit-file]").forEach(b=>b.addEventListener("click",()=>openEditor(b.dataset.editFile)));
+      $("#file-results").querySelectorAll("[data-download-file]").forEach(b=>b.addEventListener("click",()=>downloadFile(b.dataset.downloadFile)));
+    }catch(e){$("#file-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
   async function deleteFile(path){if(!confirm("Permanently delete remote file "+path+"?"))return;try{await api("/api/files/delete?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{path}});toast("File deleted.");await loadFiles();}catch(e){toast(e.message,true);}}
   async function makeFolder(){const name=prompt("New folder name:");if(!name)return;const path=(state.filePath.replace(/\/$/,"")+"/"+name).replace(/^\/\//,"/");try{await api("/api/files/mkdir?"+query({connection_id:active()}),{method:"POST",body:{path}});toast("Folder created.");await loadFiles();}catch(e){toast(e.message,true);}}
   async function renderTerminal(){
