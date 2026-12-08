@@ -138,13 +138,18 @@
         return '<tr><td><strong>' + esc(m.name) + '</strong></td><td>' + esc(m.namespace) + '</td><td><span class="status ' + (s.phase==="Running"?"good":s.phase==="Failed"?"bad":"warn") + '">' + esc(s.phase||"Unknown") + '</span></td><td>' + esc(x.spec?.nodeName||"—") + '</td><td>' + (state.role==="viewer" ? '<span class="muted">Read-only</span>' : '<div class="table-actions"><button class="button button-xs" data-pod-logs="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Logs</button><button class="button button-xs" data-pod-exec="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Exec</button><button class="button button-xs button-danger" data-pod-delete="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Delete</button></div>') + '</td></tr>';
       }).join("");
       else if (resource === "deployments") rows = items.map(x => {const m=x.metadata||{},s=x.status||{},spec=x.spec||{};const actions=state.role==="viewer"?'<span class="muted">Read-only</span>':'<button class="button button-xs" data-scale="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Scale</button><button class="button button-xs" data-deployment-restart="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Restart</button><button class="button button-xs button-danger" data-deployment-delete="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Delete</button>';return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace)+'</td><td>'+esc((s.readyReplicas||0)+' / '+(spec.replicas??1))+'</td><td>'+esc(s.availableReplicas||0)+'</td><td>'+actions+'</td></tr>';}).join("");
-      else rows = items.map(x => {const m=x.metadata||{},s=x.status||{};return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace||"—")+'</td><td>'+esc(s.phase||s.type||x.spec?.type||"—")+'</td><td>'+esc(m.creationTimestamp||"—")+'</td><td class="muted">—</td></tr>';}).join("");
-      const headers = resource==="pods" ? ["Name","Namespace","Phase","Node","Actions"] : resource==="deployments" ? ["Name","Namespace","Ready / Desired","Available","Actions"] : ["Name","Namespace","Status / Type","Created","Details"];
+      else {
+        const deletable=["services","configmaps","secrets","jobs","cronjobs","ingresses","statefulsets","daemonsets","persistentvolumeclaims","networkpolicies","horizontalpodautoscalers","poddisruptionbudgets","replicasets","serviceaccounts","roles","rolebindings"].includes(resource);
+        rows=items.map(x=>{const m=x.metadata||{},s=x.status||{};const actions=deletable&&state.role!=="viewer"?'<button class="button button-xs button-danger" data-kube-delete-resource="'+esc(m.name)+'" data-ns="'+esc(m.namespace||"default")+'">Delete</button>':'<span class="muted">—</span>';return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace||"—")+'</td><td>'+esc(s.phase||s.type||x.spec?.type||"—")+'</td><td>'+esc(m.creationTimestamp||"—")+'</td><td>'+actions+'</td></tr>';}).join("");
+      }
+      const deletable=["services","configmaps","secrets","jobs","cronjobs","ingresses","statefulsets","daemonsets","persistentvolumeclaims","networkpolicies","horizontalpodautoscalers","poddisruptionbudgets","replicasets","serviceaccounts","roles","rolebindings"].includes(resource);
+      const headers = resource==="pods" ? ["Name","Namespace","Phase","Node","Actions"] : resource==="deployments" ? ["Name","Namespace","Ready / Desired","Available","Actions"] : ["Name","Namespace","Status / Type","Created",deletable?"Actions":"Details"];
       $("#kube-results").innerHTML = '<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
       $("#kube-results").querySelectorAll("[data-pod-logs]").forEach(b=>b.addEventListener("click",()=>loadPodLogs(b.dataset.podLogs,b.dataset.ns)));
       $("#kube-results").querySelectorAll("[data-pod-exec]").forEach(b=>b.addEventListener("click",()=>execPod(b.dataset.podExec,b.dataset.ns)));
       $("#kube-results").querySelectorAll("[data-pod-delete]").forEach(b=>b.addEventListener("click",()=>deletePod(b.dataset.podDelete,b.dataset.ns)));
       $("#kube-results").querySelectorAll("[data-scale]").forEach(b=>b.addEventListener("click",()=>scaleDeployment(b.dataset.scale,b.dataset.ns)));
+      $("#kube-results").querySelectorAll("[data-kube-delete-resource]").forEach(b=>b.addEventListener("click",()=>deleteKubeResource(resource,b.dataset.kubeDeleteResource,b.dataset.ns)));
       $("#kube-results").querySelectorAll("[data-deployment-restart]").forEach(b=>b.addEventListener("click",()=>deploymentAction(b.dataset.deploymentRestart,b.dataset.ns,"restart")));
       $("#kube-results").querySelectorAll("[data-deployment-delete]").forEach(b=>b.addEventListener("click",()=>deploymentAction(b.dataset.deploymentDelete,b.dataset.ns,"delete")));
     } catch(e) { $("#kube-results").innerHTML = '<div class="notice">'+esc(e.message)+'</div>'; }
@@ -171,6 +176,11 @@
     if(!raw)return;
     if(!confirm("Validate and apply these namespaced Kubernetes resources to the selected cluster?"))return;
     try{const d=await api("/api/kubernetes/apply-yaml?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,manifest_yaml:raw}});toast("Kubernetes manifest applied: "+d.resources.length+" resource(s).");showCommandResult("kubectl apply",{exit_code:0,stdout:d.output||d.resources.join("\n")});await loadKube();}catch(e){toast(e.message,true);}
+  }
+  async function deleteKubeResource(resource,name,namespace){
+    const target=namespace+"/"+resource+"/"+name;
+    if(prompt("Type the exact Kubernetes resource target to delete:")!==target)return;
+    try{await api("/api/kubernetes/resources/"+encodeURIComponent(resource)+"/"+encodeURIComponent(name)+"?"+query({connection_id:active(),context:state.kubeContext}),{method:"DELETE",body:{confirm:true,namespace,confirm_target:target}});toast("Deleted "+target);await loadKube();}catch(e){toast(e.message,true);}
   }
   async function execPod(name,namespace){
     const command=prompt("Command to run inside pod "+name+":","sh");if(!command)return;
