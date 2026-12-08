@@ -286,8 +286,16 @@
   async function renderOps(){
     if(!requireHost()){content.innerHTML=heading("Ops Mind","Read-only evidence collection from a remote host.")+empty("No host connected","Connect to a host to collect operational evidence.");return;}
     content.innerHTML=heading("Ops Mind","Collect infrastructure evidence without making changes.",'<button class="button button-primary" id="collect-evidence">Collect evidence</button>')+
-      '<div class="notice info">This standalone runtime currently provides read-only evidence collection and an operation audit trail. It does not claim to run an AI diagnosis or execute remediation.</div><section class="panel"><div class="panel-head"><div><h2>Evidence snapshot</h2><p id="evidence-time">No snapshot collected</p></div></div><div id="evidence-results">'+empty("Ready","Select Collect evidence to query the host.")+'</div></section><section class="panel"><div class="panel-head"><div><h2>Recent operations</h2><p>Action metadata only; credentials and command output are excluded.</p></div><button class="button button-xs" id="audit-refresh">Refresh</button></div><div id="audit-results"></div></section>';
-    $("#collect-evidence").addEventListener("click",collectEvidence);$("#audit-refresh").addEventListener("click",loadAudit);await loadAudit();
+      '<div class="notice info">This standalone runtime currently provides read-only evidence collection and an operation audit trail. It does not claim to run an AI diagnosis or execute remediation.</div><section class="panel"><div class="panel-head"><div><h2>Evidence snapshot</h2><p id="evidence-time">No snapshot collected</p></div></div><label>Investigation question<textarea id="ops-question" rows="2" placeholder="What could explain the recent pod restarts?"></textarea></label><div class="dialog-actions"><button class="button button-primary" id="analyze-evidence">Analyze with configured AI</button></div><div id="ai-answer" class="hidden"></div><div id="evidence-results">'+empty("Ready","Select Collect evidence to query the host.")+'</div></section><section class="panel"><div class="panel-head"><div><h2>Recent operations</h2><p>Action metadata only; credentials and command output are excluded.</p></div><button class="button button-xs" id="audit-refresh">Refresh</button></div><div id="audit-results"></div></section>';
+    $("#collect-evidence").addEventListener("click",collectEvidence);$("#analyze-evidence").addEventListener("click",analyzeEvidence);$("#audit-refresh").addEventListener("click",loadAudit);await loadAudit();
+  }
+  async function analyzeEvidence(){
+    const question=$("#ops-question").value.trim();if(!question){toast("Enter an investigation question first.",true);return;}
+    $("#ai-answer").classList.remove("hidden");$("#ai-answer").innerHTML='<div class="empty">Analyzing collected infrastructure evidence…</div>';
+    try{const d=await api("/api/ops-mind/analyze?"+query({connection_id:active()}),{method:"POST",body:{question}});
+      $("#ai-answer").innerHTML='<section class="panel" style="margin-top:14px"><div class="panel-head"><div><h3>Ops Mind analysis</h3><p>'+esc(d.model)+' · '+esc(new Date(d.generated_at*1000).toLocaleString())+'</p></div><span class="status good">AI response</span></div><pre class="code-block"></pre></section>';
+      $("#ai-answer").querySelector("pre").textContent=d.answer;
+    }catch(e){$("#ai-answer").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
   async function collectEvidence(){
     $("#evidence-results").innerHTML='<div class="empty">Collecting read-only evidence…</div>';
