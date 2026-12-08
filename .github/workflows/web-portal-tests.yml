@@ -36,5 +36,11 @@ jobs:
           python -m pip install -r web_portal/requirements.txt pytest
       - name: Compile standalone web package
         run: python -m compileall -q web_portal
+      - name: Check browser JavaScript syntax
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate browser JavaScript
+        run: node --check web_portal/static/app.js
       - name: Run standalone web safety tests
         run: python -m pytest -q tests/test_web_portal_runtime.py
