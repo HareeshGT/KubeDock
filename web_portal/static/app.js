@@ -262,8 +262,9 @@
   }
   async function renameFile(path){
     const name=prompt("New file name or destination path:",path);if(!name||name===path)return;
-    if(!confirm("Rename "+path+" to "+name+"?"))return;
-    try{await api("/api/files/rename?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{source:path,destination:name}});toast("File renamed.");await loadFiles();}catch(e){toast(e.message,true);}
+    const destination=name.startsWith("/")?name:(state.filePath.replace(/\/$/,"")+"/"+name);
+    if(!confirm("Rename "+path+" to "+destination+"?"))return;
+    try{await api("/api/files/rename?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{source:path,destination}});toast("File renamed.");await loadFiles();}catch(e){toast(e.message,true);}
   }
   async function searchFiles(){
     const q=$("#file-search").value.trim();if(!q)return loadFiles();
