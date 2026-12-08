@@ -124,7 +124,7 @@ class WebAPIRoleTests(unittest.TestCase):
         token = "o" * 48
         users = {"ops": {"token": token, "role": "operator"}}
         with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
-            with TestClient(app) as client:
+            with TestClient(app, base_url="https://testserver") as client:
                 response = client.post(
                     "/api/terminal/execute",
                     params={"connection_id": "no-session", "command": "id", "confirm": "true"},
@@ -134,7 +134,7 @@ class WebAPIRoleTests(unittest.TestCase):
 
     def test_invalid_token_is_rejected(self):
         with patch.object(web_api, "_USER_TOKENS", {}), patch.object(web_api, "_TOKEN", "a" * 48):
-            with TestClient(app) as client:
+            with TestClient(app, base_url="https://testserver") as client:
                 response = client.get("/api/settings", headers={"Authorization": "Bearer " + "b" * 48})
                 self.assertEqual(response.status_code, 401)
 
