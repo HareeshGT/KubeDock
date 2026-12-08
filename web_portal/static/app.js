@@ -162,18 +162,29 @@
       const d=await api("/api/docker/"+view+"?"+query({connection_id:active(),all:true})),items=d.items||[];$("#docker-count").textContent=items.length+" items returned";
       if(!items.length){$("#docker-results").innerHTML=empty("No "+view,"Docker returned an empty inventory.");return;}
       let headers,rows;
-      if(view==="containers"){headers=["Name","Image","Status","Ports","Actions"];rows=items.map(x=>'<tr><td><strong>'+esc(x.Names||x.ID)+'</strong><div class="muted small">'+esc(x.ID)+'</div></td><td>'+esc(x.Image)+'</td><td>'+esc(x.Status)+'</td><td>'+esc(x.Ports||"—")+'</td><td><div class="table-actions"><button class="button button-xs" data-docker-action="start" data-id="'+esc(x.ID)+'">Start</button><button class="button button-xs" data-docker-action="restart" data-id="'+esc(x.ID)+'">Restart</button><button class="button button-xs button-danger" data-docker-action="stop" data-id="'+esc(x.ID)+'">Stop</button><button class="button button-xs button-danger" data-docker-action="remove" data-id="'+esc(x.ID)+'">Remove</button></div></td></tr>').join("");}
+      if(view==="containers"){headers=["Name","Image","Status","Ports","Actions"];rows=items.map(x=>'<tr><td><strong>'+esc(x.Names||x.ID)+'</strong><div class="muted small">'+esc(x.ID)+'</div></td><td>'+esc(x.Image)+'</td><td>'+esc(x.Status)+'</td><td>'+esc(x.Ports||"—")+'</td><td><div class="table-actions"><button class="button button-xs" data-docker-logs="'+esc(x.ID)+'">Logs</button><button class="button button-xs" data-docker-inspect="'+esc(x.ID)+'">Inspect</button><button class="button button-xs" data-docker-action="start" data-id="'+esc(x.ID)+'">Start</button><button class="button button-xs" data-docker-action="restart" data-id="'+esc(x.ID)+'">Restart</button><button class="button button-xs button-danger" data-docker-action="stop" data-id="'+esc(x.ID)+'">Stop</button><button class="button button-xs button-danger" data-docker-action="remove" data-id="'+esc(x.ID)+'">Remove</button></div></td></tr>').join("");}
       else if(view==="images"){headers=["Repository","Tag","Image ID","Created","Size"];rows=items.map(x=>'<tr><td>'+esc(x.Repository)+'</td><td>'+esc(x.Tag)+'</td><td class="mono">'+esc(x.ID)+'</td><td>'+esc(x.CreatedSince)+'</td><td>'+esc(x.Size)+'</td></tr>').join("");}
       else if(view==="volumes"){headers=["Name","Driver","Mountpoint"];rows=items.map(x=>'<tr><td>'+esc(x.Name)+'</td><td>'+esc(x.Driver)+'</td><td class="mono">'+esc(x.Mountpoint||"—")+'</td></tr>').join("");}
       else{headers=["Network","ID","Driver","Scope"];rows=items.map(x=>'<tr><td>'+esc(x.Name)+'</td><td class="mono">'+esc(x.ID)+'</td><td>'+esc(x.Driver)+'</td><td>'+esc(x.Scope)+'</td></tr>').join("");}
       $("#docker-results").innerHTML='<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
       $("#docker-results").querySelectorAll("[data-docker-action]").forEach(b=>b.addEventListener("click",()=>dockerAction(b.dataset.id,b.dataset.dockerAction)));
+      $("#docker-results").querySelectorAll("[data-docker-logs]").forEach(b=>b.addEventListener("click",()=>dockerDetail(b.dataset.dockerLogs,"logs")));
+      $("#docker-results").querySelectorAll("[data-docker-inspect]").forEach(b=>b.addEventListener("click",()=>dockerDetail(b.dataset.dockerInspect,"inspect")));
     }catch(e){$("#docker-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
   async function dockerPull(){
     const image=prompt("Docker image reference (for example nginx:latest):");if(!image)return;
     if(!confirm("Pull image "+image+" on the remote Docker host?"))return;
     try{await api("/api/docker/images/pull?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,image}});toast("Image pull completed.");await loadDocker();}catch(e){toast(e.message,true);}
+  }
+  async function dockerDetail(id,kind){
+    try{
+      const d=await api("/api/docker/containers/"+encodeURIComponent(id)+"/"+kind+"?"+query({connection_id:active(),tail:300}));
+      const value=kind==="logs"?d.logs:JSON.stringify(d.item,null,2);
+      let panel=$("#docker-detail");if(!panel){panel=document.createElement("section");panel.id="docker-detail";panel.className="panel";content.appendChild(panel);}
+      panel.innerHTML='<div class="panel-head"><div><h2>Container '+esc(kind)+' · '+esc(id)+'</h2></div><button class="button button-xs" id="close-docker-detail">Close</button></div><pre class="code-block"></pre>';
+      panel.querySelector("pre").textContent=value;$("#close-docker-detail").addEventListener("click",()=>panel.remove());panel.scrollIntoView({behavior:"smooth",block:"start"});
+    }catch(e){toast(e.message,true);}
   }
   async function dockerAction(id,action){if(!confirm(action.toUpperCase()+" container "+id+"? This changes the remote Docker host."))return;try{await api("/api/docker/containers/"+encodeURIComponent(id)+"/"+action+"?"+query({connection_id:active()}),{method:"POST",body:{confirm:true}});toast("Docker "+action+" completed.");await loadDocker();}catch(e){toast(e.message,true);}}
   async function renderCompute(){
