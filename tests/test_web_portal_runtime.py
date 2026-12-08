@@ -1,9 +1,11 @@
 """Unit tests for the standalone web runtime's safety primitives."""
+import posixpath
 import sys
 import unittest
+from types import SimpleNamespace
 
 from fastapi import HTTPException
-from web_portal.api import _ensure_mutable_namespace
+from web_portal.api import _ensure_mutable_namespace, _require_admin, _require_operator, _safe_sftp_path
 from web_portal.app import app
 from web_portal.runtime import SSHRuntime, UnsafeOperation, safe_remote_path
 
@@ -55,6 +57,43 @@ class WebPortalBoundaryTests(unittest.TestCase):
 
     def test_application_namespace_is_allowed(self):
         self.assertEqual(_ensure_mutable_namespace("production"), "production")
+
+
+class RemoteSymlinkTests(unittest.TestCase):
+    class FakeSFTP:
+        def normalize(self, path):
+            normalized = posixpath.normpath(path)
+            if normalized == "/home/runner/outside-link":
+                return "/etc"
+            return normalized
+
+    def test_symlink_escape_is_rejected(self):
+        with self.assertRaises(UnsafeOperation):
+            _safe_sftp_path(self.FakeSFTP(), "outside-link", "/home/runner")
+
+    def test_in_root_path_is_allowed(self):
+        self.assertEqual(
+            _safe_sftp_path(self.FakeSFTP(), "project/file.txt", "/home/runner"),
+            "/home/runner/project/file.txt",
+        )
+
+
+class RoleBoundaryTests(unittest.TestCase):
+    def test_viewer_cannot_mutate(self):
+        request = SimpleNamespace(state=SimpleNamespace(role="viewer"))
+        with self.assertRaises(HTTPException):
+            _require_operator(request)
+
+    def test_operator_can_mutate_but_cannot_use_admin_shell(self):
+        request = SimpleNamespace(state=SimpleNamespace(role="operator"))
+        _require_operator(request)
+        with self.assertRaises(HTTPException):
+            _require_admin(request)
+
+    def test_admin_can_mutate_and_use_admin_capabilities(self):
+        request = SimpleNamespace(state=SimpleNamespace(role="admin"))
+        _require_operator(request)
+        _require_admin(request)
 
 
 class SSHRuntimeTests(unittest.TestCase):
