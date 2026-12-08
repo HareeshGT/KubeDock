@@ -1,6 +1,7 @@
 """Authenticated REST API for the standalone KubeDock web application."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from contextvars import ContextVar
 import hmac
@@ -19,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from .runtime import (
@@ -110,6 +111,23 @@ class RenameRequest(BaseModel):
     destination: str = Field(min_length=1, max_length=4096)
 
 
+def _match_token(supplied: str) -> tuple[str, str] | None:
+    if not supplied:
+        return None
+    if _USER_TOKENS:
+        for username, config in _USER_TOKENS.items():
+            if not isinstance(config, dict):
+                continue
+            expected = str(config.get("token", ""))
+            role = str(config.get("role", "viewer")).lower()
+            if len(expected) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+                if role in {"admin", "operator", "viewer"}:
+                    return str(username)[:128], role
+    elif len(_TOKEN) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), _TOKEN.encode("utf-8")):
+        return "single-admin", "admin"
+    return None
+
+
 def _require_token(
     request: Request, authorization: str | None = Header(default=None)
 ) -> None:
@@ -125,21 +143,10 @@ def _require_token(
     scheme, _, supplied = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not supplied:
         raise HTTPException(401, "A valid KubeDock access token is required")
-    matched_user = None
-    matched_role = None
-    if _USER_TOKENS:
-        for username, config in _USER_TOKENS.items():
-            if not isinstance(config, dict):
-                continue
-            expected = str(config.get("token", ""))
-            role = str(config.get("role", "viewer")).lower()
-            if len(expected) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
-                matched_user, matched_role = str(username)[:128], role
-                break
-    elif len(_TOKEN) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), _TOKEN.encode("utf-8")):
-        matched_user, matched_role = "single-admin", "admin"
-    if matched_user is None or matched_role not in {"admin", "operator", "viewer"}:
+    matched = _match_token(supplied)
+    if matched is None:
         raise HTTPException(401, "A valid KubeDock access token is required")
+    matched_user, matched_role = matched
     request.state.username = matched_user
     request.state.role = matched_role
     _CURRENT_USER.set(matched_user)
@@ -722,6 +729,101 @@ def terminal_execute(connection_id: str, command: str, confirm: bool = False):
         return result
     except NotConnected as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+@router.websocket("/terminal/ws")
+async def terminal_websocket(websocket: WebSocket):
+    """Interactive SSH shell. Token is sent as the first WebSocket message, never in the URL."""
+    await websocket.accept()
+    channel = None
+    connection_id = websocket.query_params.get("connection_id", "")
+    try:
+        client_host = websocket.client.host if websocket.client else ""
+        try:
+            peer = ipaddress.ip_address(client_host)
+        except ValueError:
+            peer = None
+        if websocket.url.scheme != "wss" and not (peer and peer.is_loopback):
+            await websocket.close(code=1008, reason="HTTPS/WSS is required for remote terminal access")
+            return
+        if os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() not in {"1", "true", "yes"}:
+            await websocket.close(code=1008, reason="Remote shell is disabled")
+            return
+        auth = await asyncio.wait_for(websocket.receive_json(), timeout=5)
+        matched = _match_token(str(auth.get("token", "")) if isinstance(auth, dict) else "")
+        if not matched or matched[1] != "admin":
+            await websocket.close(code=1008, reason="Administrator token required")
+            return
+        _CURRENT_USER.set(matched[0])
+        _CURRENT_ROLE.set(matched[1])
+        connection = runtime.get(connection_id)
+        channel = connection.client.invoke_shell(term="xterm", width=120, height=36)
+        channel.settimeout(1.0)
+        _audit(connection_id, "terminal", "interactive-open", "interactive SSH shell", "succeeded")
+        await websocket.send_json({"type": "ready", "message": "Interactive SSH session established"})
+
+        async def receive_input():
+            while True:
+                message = await websocket.receive_json()
+                if not isinstance(message, dict):
+                    continue
+                kind = message.get("type")
+                if kind == "input":
+                    data = str(message.get("data", ""))
+                    if len(data) > 8192:
+                        continue
+                    await asyncio.to_thread(channel.sendall, data.encode("utf-8"))
+                elif kind == "resize":
+                    width = max(40, min(int(message.get("width", 120)), 300))
+                    height = max(10, min(int(message.get("height", 36)), 120))
+                    channel.resize_pty(width=width, height=height)
+                elif kind == "close":
+                    return
+
+        async def send_output():
+            while not channel.closed:
+                if channel.recv_ready():
+                    output = channel.recv(32768)
+                    if output:
+                        await websocket.send_json({"type": "output", "data": output.decode("utf-8", errors="replace")})
+                elif channel.exit_status_ready():
+                    await websocket.send_json({"type": "exit", "code": channel.recv_exit_status()})
+                    return
+                else:
+                    await asyncio.sleep(0.02)
+
+        reader = asyncio.create_task(receive_input())
+        writer = asyncio.create_task(send_output())
+        done, pending = await asyncio.wait({reader, writer}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            exception = task.exception()
+            if exception and not isinstance(exception, WebSocketDisconnect):
+                raise exception
+    except asyncio.TimeoutError:
+        await websocket.close(code=1008, reason="Authentication timed out")
+    except WebSocketDisconnect:
+        pass
+    except NotConnected:
+        await websocket.close(code=1008, reason="SSH connection is not active")
+    except Exception:
+        try:
+            await websocket.close(code=1011, reason="Interactive terminal failed")
+        except Exception:
+            pass
+    finally:
+        if channel is not None:
+            try:
+                channel.close()
+            except Exception:
+                pass
+        if connection_id:
+            try:
+                _audit(connection_id, "terminal", "interactive-close", "interactive SSH shell", "closed")
+            except Exception:
+                pass
 
 
 @router.get("/operations", dependencies=[Depends(_require_token)])
