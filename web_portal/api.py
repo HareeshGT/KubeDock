@@ -153,7 +153,7 @@ class KubernetesExecRequest(ConfirmRequest):
     command: str = Field(min_length=1, max_length=16000)
 
 
-class FileWriteRequest(BaseModel):
+class FileWriteRequest(ConfirmRequest):
     path: str = Field(min_length=1, max_length=4096)
     content: str = Field(max_length=2_000_000)
 
@@ -167,16 +167,16 @@ class AIQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
-class FileUploadRequest(BaseModel):
+class FileUploadRequest(ConfirmRequest):
     path: str = Field(min_length=1, max_length=4096)
     content_base64: str = Field(max_length=11_200_000)
 
 
-class FilePathRequest(BaseModel):
+class FilePathRequest(ConfirmRequest):
     path: str = Field(min_length=1, max_length=4096)
 
 
-class RenameRequest(BaseModel):
+class RenameRequest(ConfirmRequest):
     source: str = Field(min_length=1, max_length=4096)
     destination: str = Field(min_length=1, max_length=4096)
 
@@ -237,10 +237,16 @@ def _require_admin(
         raise HTTPException(403, "This action requires the administrator role")
 
 
+def _connect_audit_db() -> sqlite3.Connection:
+    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db = sqlite3.connect(_AUDIT_DB, timeout=5)
+    os.chmod(_AUDIT_DB, 0o600)
+    return db
+
+
 def _audit(connection_id: str, category: str, action: str, target: str,
            status: str, error_code: int | None = None) -> None:
-    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(_AUDIT_DB, timeout=5) as db:
+    with _connect_audit_db() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS operations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -992,6 +998,8 @@ def read_file(connection_id: str, path: str):
 
 @router.post("/files/write", dependencies=[Depends(_require_operator)])
 def write_file(connection_id: str, payload: FileWriteRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required before overwriting a remote file")
     _connection(connection_id)
     connection, sftp = runtime.sftp(connection_id)
     try:
@@ -1014,6 +1022,8 @@ def write_file(connection_id: str, payload: FileWriteRequest):
 
 @router.post("/files/upload", dependencies=[Depends(_require_operator)])
 def upload_file(connection_id: str, payload: FileUploadRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required before uploading a remote file")
     try:
         data = base64.b64decode(payload.content_base64, validate=True)
     except Exception as exc:
@@ -1094,6 +1104,8 @@ def search_files(connection_id: str, q: str, path: str = "", limit: int = 100):
 
 @router.post("/files/mkdir", dependencies=[Depends(_require_operator)])
 def make_directory(connection_id: str, payload: FilePathRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required before creating a remote directory")
     connection, sftp = runtime.sftp(connection_id)
     try:
         target = _safe_sftp_path(sftp, payload.path, _remote_root(connection_id, sftp), allow_missing=True)
@@ -1107,8 +1119,8 @@ def make_directory(connection_id: str, payload: FilePathRequest):
 
 
 @router.post("/files/delete", dependencies=[Depends(_require_operator)])
-def delete_file(connection_id: str, payload: FilePathRequest, confirm: bool = False):
-    if not confirm:
+def delete_file(connection_id: str, payload: FilePathRequest):
+    if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
     connection, sftp = runtime.sftp(connection_id)
     try:
@@ -1128,8 +1140,8 @@ def delete_file(connection_id: str, payload: FilePathRequest, confirm: bool = Fa
 
 
 @router.post("/files/rename", dependencies=[Depends(_require_operator)])
-def rename_file(connection_id: str, payload: RenameRequest, confirm: bool = False):
-    if not confirm:
+def rename_file(connection_id: str, payload: RenameRequest):
+    if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
     connection, sftp = runtime.sftp(connection_id)
     try:
@@ -1261,7 +1273,7 @@ def operations(limit: int = 100):
     bounded = max(1, min(int(limit), 500))
     if not _AUDIT_DB.exists():
         return {"items": []}
-    with sqlite3.connect(_AUDIT_DB) as db:
+    with _connect_audit_db() as db:
         db.row_factory = sqlite3.Row
         columns = {row[1] for row in db.execute("PRAGMA table_info(operations)")}
         if "username" not in columns:
@@ -1626,7 +1638,6 @@ def ops_mind_analyze(connection_id: str, payload: AIQuestionRequest):
 
 @router.get("/preferences", dependencies=[Depends(_require_token)])
 def get_preferences():
-    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True)
     username = _CURRENT_USER.get()[:128]
     with sqlite3.connect(_AUDIT_DB) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS preferences (
