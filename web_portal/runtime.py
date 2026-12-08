@@ -168,22 +168,46 @@ class SSHRuntime:
             stdin, stdout, stderr = connection.client.exec_command(
                 command, timeout=timeout, get_pty=False
             )
+            channel = stdout.channel
+            out_chunks: list[bytes] = []
+            err_chunks: list[bytes] = []
+            out_size = 0
+            err_size = 0
+            deadline = time.monotonic() + timeout
             try:
                 if input_data is not None:
                     stdin.write(input_data)
                     stdin.flush()
-                    stdin.channel.shutdown_write()
-                out = stdout.read(max_output + 1)
-                err = stderr.read(256_000)
-                code = stdout.channel.recv_exit_status()
+                    channel.shutdown_write()
+                while True:
+                    if channel.recv_ready():
+                        chunk = channel.recv(32768)
+                        out_size += len(chunk)
+                        if out_size > max_output:
+                            raise RuntimeError("Remote command output exceeded the response limit")
+                        out_chunks.append(chunk)
+                    if channel.recv_stderr_ready():
+                        chunk = channel.recv_stderr(32768)
+                        if err_size < 256_000:
+                            err_chunks.append(chunk[:256_000 - err_size])
+                            err_size += len(chunk)
+                    if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Remote command timed out after {timeout} seconds")
+                    time.sleep(0.01)
+                code = channel.recv_exit_status()
+                out = b"".join(out_chunks)
+                err = b"".join(err_chunks)
+            except Exception:
+                channel.close()
+                raise
             finally:
                 for stream in (stdin, stdout, stderr):
                     try:
                         stream.close()
                     except Exception:
                         pass
-        if len(out) > max_output:
-            raise RuntimeError("Remote command output exceeded the response limit")
         return {
             "exit_code": int(code),
             "stdout": out.decode("utf-8", errors="replace"),
