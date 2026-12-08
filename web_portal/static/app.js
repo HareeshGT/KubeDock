@@ -2,7 +2,7 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", connections:[], active:"", kubeContext:"", terminalSocket:null, filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", theme:localStorage.getItem("kubedock_theme")||"midnight", connections:[], active:"", kubeContext:"", terminalSocket:null, filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
@@ -25,6 +25,13 @@
   const active = () => state.active || state.connections[0]?.id || "";
   const requireHost = () => { if (!active()) { toast("Connect to an SSH host first.", true); return false; } return true; };
   const pageTitle = {overview:"Overview",kubernetes:"Kubernetes",docker:"Docker",compute:"Compute & SSH",files:"File Manager",terminal:"Terminal",ops:"Ops Mind",settings:"Settings"};
+  function applyTheme(theme){
+    state.theme=["midnight","cyberpunk","rose-gold"].includes(theme)?theme:"midnight";
+    document.body.classList.remove("theme-cyberpunk","theme-rose-gold");
+    if(state.theme==="cyberpunk")document.body.classList.add("theme-cyberpunk");
+    if(state.theme==="rose-gold")document.body.classList.add("theme-rose-gold");
+    localStorage.setItem("kubedock_theme",state.theme);
+  }
   function setPage(page) {
     if (!pageTitle[page]) page = "overview";
     if (state.page === "terminal" && page !== "terminal" && state.terminalSocket) closeInteractiveTerminal();
@@ -389,8 +396,8 @@
   async function renderSettings(){
     let d={};try{d=await api("/api/settings");}catch(e){}
     content.innerHTML=heading("Settings","Runtime configuration and security posture.")+
-      '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Access token</strong><small>Browser token stored in session storage</small></div><button class="button button-xs" id="change-token">Change</button></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.remote_shell_enabled?"warn":"good")+'">'+(d.remote_shell_enabled?"Enabled":"Disabled")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Current role</div><p>'+esc(d.access_role||"unknown")+'</p><div class="small muted">Access model</div><p>'+esc(d.multi_user_access?"Role-based access tokens":"Single administrator token")+'</p><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser&#39;s persistent storage.</div><button class="button button-danger" id="logout">Clear browser access token</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user&#39;s KubeDock data directory.</p>';
-    $("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
+      '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Access token</strong><small>Browser token stored in session storage</small></div><button class="button button-xs" id="change-token">Change</button></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.remote_shell_enabled?"warn":"good")+'">'+(d.remote_shell_enabled?"Enabled":"Disabled")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Appearance</div><select id="theme-select"><option value="midnight">Midnight</option><option value="cyberpunk">Cyberpunk Neon</option><option value="rose-gold">Rose Gold</option></select><div class="small muted" style="margin-top:12px">Current role</div><p>'+esc(d.access_role||"unknown")+'</p><div class="small muted">Access model</div><p>'+esc(d.multi_user_access?"Role-based access tokens":"Single administrator token")+'</p><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser&#39;s persistent storage.</div><button class="button button-danger" id="logout">Clear browser access token</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user&#39;s KubeDock data directory.</p>';
+    $("#theme-select").value=state.theme;$("#theme-select").addEventListener("change",e=>applyTheme(e.target.value));$("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
     $("#logout").addEventListener("click",()=>{if(state.terminalSocket)closeInteractiveTerminal();state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
   }
   function openConnect(){if(!state.token){$("#token-dialog").showModal();return;}$("#connect-dialog").showModal();}
@@ -412,6 +419,7 @@
   content.addEventListener("click",e=>{if(e.target.id==="open-token")$("#token-dialog").showModal();const link=e.target.closest(".module-link");if(link){const p=link.getAttribute("href").slice(1);setPage(p);}});
   $("#connect-dialog").addEventListener("click",e=>{if(e.target===e.currentTarget)e.currentTarget.close();});
   const initial=location.hash.replace("#","");if(pageTitle[initial])state.page=initial;
+  applyTheme(state.theme);
   setPage(state.page);
   if(!state.token)$("#token-dialog").showModal();
 })();
