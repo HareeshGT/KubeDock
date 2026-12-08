@@ -119,14 +119,20 @@
         const m=x.metadata||{}, s=x.status||{};
         return '<tr><td><strong>' + esc(m.name) + '</strong></td><td>' + esc(m.namespace) + '</td><td><span class="status ' + (s.phase==="Running"?"good":s.phase==="Failed"?"bad":"warn") + '">' + esc(s.phase||"Unknown") + '</span></td><td>' + esc(x.spec?.nodeName||"—") + '</td><td><div class="table-actions"><button class="button button-xs" data-pod-logs="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Logs</button><button class="button button-xs button-danger" data-pod-delete="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Delete</button></div></td></tr>';
       }).join("");
-      else if (resource === "deployments") rows = items.map(x => {const m=x.metadata||{},s=x.status||{},spec=x.spec||{};return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace)+'</td><td>'+esc((s.readyReplicas||0)+' / '+(spec.replicas??1))+'</td><td>'+esc(s.availableReplicas||0)+'</td><td><button class="button button-xs" data-scale="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Scale</button></td></tr>';}).join("");
+      else if (resource === "deployments") rows = items.map(x => {const m=x.metadata||{},s=x.status||{},spec=x.spec||{};return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace)+'</td><td>'+esc((s.readyReplicas||0)+' / '+(spec.replicas??1))+'</td><td>'+esc(s.availableReplicas||0)+'</td><td><button class="button button-xs" data-scale="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Scale</button><button class="button button-xs" data-deployment-restart="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Restart</button><button class="button button-xs button-danger" data-deployment-delete="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Delete</button></td></tr>';}).join("");
       else rows = items.map(x => {const m=x.metadata||{},s=x.status||{};return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace||"—")+'</td><td>'+esc(s.phase||s.type||x.spec?.type||"—")+'</td><td>'+esc(m.creationTimestamp||"—")+'</td><td class="muted">—</td></tr>';}).join("");
       const headers = resource==="pods" ? ["Name","Namespace","Phase","Node","Actions"] : resource==="deployments" ? ["Name","Namespace","Ready / Desired","Available","Actions"] : ["Name","Namespace","Status / Type","Created","Details"];
       $("#kube-results").innerHTML = '<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
       $("#kube-results").querySelectorAll("[data-pod-logs]").forEach(b=>b.addEventListener("click",()=>loadPodLogs(b.dataset.podLogs,b.dataset.ns)));
       $("#kube-results").querySelectorAll("[data-pod-delete]").forEach(b=>b.addEventListener("click",()=>deletePod(b.dataset.podDelete,b.dataset.ns)));
       $("#kube-results").querySelectorAll("[data-scale]").forEach(b=>b.addEventListener("click",()=>scaleDeployment(b.dataset.scale,b.dataset.ns)));
+      $("#kube-results").querySelectorAll("[data-deployment-restart]").forEach(b=>b.addEventListener("click",()=>deploymentAction(b.dataset.deploymentRestart,b.dataset.ns,"restart")));
+      $("#kube-results").querySelectorAll("[data-deployment-delete]").forEach(b=>b.addEventListener("click",()=>deploymentAction(b.dataset.deploymentDelete,b.dataset.ns,"delete")));
     } catch(e) { $("#kube-results").innerHTML = '<div class="notice">'+esc(e.message)+'</div>'; }
+  }
+  async function deploymentAction(name,namespace,action){
+    if(!confirm(action.toUpperCase()+" deployment "+name+" in "+namespace+"?"))return;
+    try{await api("/api/kubernetes/deployments/"+encodeURIComponent(name)+"/"+action+"?"+query({connection_id:active(),namespace,context:state.kubeContext}),{method:"POST",body:{confirm:true}});toast("Deployment "+action+" requested.");await loadKube();}catch(e){toast(e.message,true);}
   }
   async function loadPodLogs(name, namespace) {
     try { const d=await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/logs?"+query({connection_id:active(),namespace,tail:300,context:state.kubeContext})); $("#kube-log-title").textContent="Logs · "+name; $("#kube-log-output").textContent=d.logs; $("#kube-log-panel").classList.remove("hidden"); }
