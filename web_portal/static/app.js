@@ -2,7 +2,7 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", connections:[], active:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", connections:[], active:"", kubeContext:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
@@ -90,18 +90,28 @@
   async function renderKubernetes() {
     if (!requireHost()) { content.innerHTML = heading("Kubernetes","Connect to a host with kubectl configured.") + empty("No SSH host","Use Connect host to establish a remote session."); return; }
     content.innerHTML = heading("Kubernetes","Live cluster inventory via kubectl on the active SSH host.") +
-      '<div class="toolbar"><select id="kube-resource"><option value="pods">Pods</option><option value="deployments">Deployments</option><option value="services">Services</option><option value="nodes">Nodes</option><option value="namespaces">Namespaces</option><option value="events">Events</option><option value="ingresses">Ingresses</option><option value="statefulsets">StatefulSets</option><option value="daemonsets">DaemonSets</option></select><input id="kube-namespace" placeholder="Namespace (blank = all)" /><button class="button button-primary" id="kube-refresh">Load resources</button></div><section class="panel"><div class="panel-head"><div><h2 id="kube-title">Pods</h2><p id="kube-count">Choose a resource to query the cluster.</p></div><span class="status">Read-only inventory</span></div><div id="kube-results">' + empty("Ready to query","No cluster data is cached; click Load resources.") + '</div></section><section class="panel hidden" id="kube-log-panel"><div class="panel-head"><h2 id="kube-log-title">Pod logs</h2><button class="button button-xs" id="close-kube-logs">Close</button></div><pre class="code-block" id="kube-log-output"></pre></section>';
+      '<div class="toolbar"><select id="kube-context"><option value="">Default context</option></select><select id="kube-resource"><option value="pods">Pods</option><option value="deployments">Deployments</option><option value="services">Services</option><option value="nodes">Nodes</option><option value="namespaces">Namespaces</option><option value="events">Events</option><option value="ingresses">Ingresses</option><option value="statefulsets">StatefulSets</option><option value="daemonsets">DaemonSets</option></select><input id="kube-namespace" placeholder="Namespace (blank = all)" /><button class="button button-primary" id="kube-refresh">Load resources</button></div><section class="panel"><div class="panel-head"><div><h2 id="kube-title">Pods</h2><p id="kube-count">Choose a resource to query the cluster.</p></div><span class="status">Read-only inventory</span></div><div id="kube-results">' + empty("Ready to query","No cluster data is cached; click Load resources.") + '</div></section><section class="panel hidden" id="kube-log-panel"><div class="panel-head"><h2 id="kube-log-title">Pod logs</h2><button class="button button-xs" id="close-kube-logs">Close</button></div><pre class="code-block" id="kube-log-output"></pre></section>';
     $("#kube-refresh").addEventListener("click", loadKube);
     $("#kube-resource").addEventListener("change", loadKube);
+    $("#kube-context").addEventListener("change", e => {state.kubeContext=e.target.value;loadKube();});
+    await loadKubeContexts();
     $("#close-kube-logs").addEventListener("click", () => $("#kube-log-panel").classList.add("hidden"));
     await loadKube();
+  }
+  async function loadKubeContexts() {
+    try {
+      const d = await api("/api/kubernetes/contexts?" + query({connection_id:active()}));
+      const select = $("#kube-context");
+      select.innerHTML = '<option value="">Default context</option>' + (d.contexts||[]).map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join("");
+      select.value = state.kubeContext;
+    } catch(e) { /* Context discovery may be unavailable when kubectl is not installed. */ }
   }
   async function loadKube() {
     const resource = $("#kube-resource").value, namespace = $("#kube-namespace").value.trim();
     $("#kube-title").textContent = resource[0].toUpperCase() + resource.slice(1);
     $("#kube-results").innerHTML = '<div class="empty">Loading live cluster data…</div>';
     try {
-      const data = await api("/api/kubernetes/" + resource + "?" + query({connection_id:active(),namespace}));
+      const data = await api("/api/kubernetes/" + resource + "?" + query({connection_id:active(),namespace,context:state.kubeContext}));
       const items = data.items || []; $("#kube-count").textContent = items.length + " resources returned";
       if (!items.length) { $("#kube-results").innerHTML = empty("No resources found","The selected resource returned an empty list."); return; }
       let rows = "";
@@ -119,12 +129,12 @@
     } catch(e) { $("#kube-results").innerHTML = '<div class="notice">'+esc(e.message)+'</div>'; }
   }
   async function loadPodLogs(name, namespace) {
-    try { const d=await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/logs?"+query({connection_id:active(),namespace,tail:300})); $("#kube-log-title").textContent="Logs · "+name; $("#kube-log-output").textContent=d.logs; $("#kube-log-panel").classList.remove("hidden"); }
+    try { const d=await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/logs?"+query({connection_id:active(),namespace,tail:300,context:state.kubeContext})); $("#kube-log-title").textContent="Logs · "+name; $("#kube-log-output").textContent=d.logs; $("#kube-log-panel").classList.remove("hidden"); }
     catch(e){toast(e.message,true);}
   }
   async function deletePod(name, namespace) {
     if (!confirm("Delete pod "+name+" in namespace "+namespace+"? This is a live cluster operation.")) return;
-    try { await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/delete?"+query({connection_id:active(),namespace}),{method:"POST",body:{confirm:true}}); toast("Pod deletion requested."); await loadKube(); }
+    try { await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/delete?"+query({connection_id:active(),namespace,context:state.kubeContext}),{method:"POST",body:{confirm:true}}); toast("Pod deletion requested."); await loadKube(); }
     catch(e){toast(e.message,true);}
   }
   async function scaleDeployment(name, namespace) {
@@ -132,7 +142,7 @@
     if(value===null)return; const replicas=Number(value);
     if(!Number.isInteger(replicas)||replicas<0||replicas>1000){toast("Enter a whole number from 0 to 1000.",true);return;}
     if(!confirm("Scale deployment "+name+" to "+replicas+" replicas?"))return;
-    try{await api("/api/kubernetes/deployments/"+encodeURIComponent(name)+"/scale?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,namespace,replicas}});toast("Deployment scale requested.");await loadKube();}catch(e){toast(e.message,true);}
+    try{await api("/api/kubernetes/deployments/"+encodeURIComponent(name)+"/scale?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,namespace,replicas}});toast("Deployment scale requested.");await loadKube();}catch(e){toast(e.message,true);}
   }
   async function renderDocker() {
     if (!requireHost()) {content.innerHTML=heading("Docker","Connect to a host with Docker CLI access.")+empty("No SSH host","Connect to a remote host first.");return;}
