@@ -70,15 +70,20 @@
     }
   }
   async function renderOverview() {
-    let system = null;
-    if (active()) { try { system = await api("/api/connections/" + encodeURIComponent(active()) + "/system"); } catch (e) { system = {error:e.message}; } }
+    let system = null, inventory = null;
+    if (active()) {
+      try { system = await api("/api/connections/" + encodeURIComponent(active()) + "/system"); } catch (e) { system = {error:e.message}; }
+      try { inventory = await api("/api/overview?" + query({connection_id:active()})); } catch (e) { inventory = {}; }
+    }
     const cpu = system?.cpu || "—";
-    const host = system?.hostname || "No host connected";
+    const host = inventory?.host || system?.hostname || "No host connected";
+    const kube = inventory?.kubernetes;
+    const docker = inventory?.docker;
     const disk = system?.disk ? system.disk.split("\n").slice(1,4).join("\n") : "—";
     const memory = system?.memory ? system.memory.split("\n").slice(1,3).join("\n") : "—";
     content.innerHTML = heading("Infrastructure overview","Live inventory is fetched from the selected SSH host.",'<button class="button button-primary" id="connect-action">＋ Connect host</button>') +
       '<section class="hero-panel"><div><div class="eyebrow">ACTIVE ENVIRONMENT</div><h2>' + esc(host) + '</h2><p>' + esc(system?.platform || (active() ? "SSH session connected" : "No active SSH session")) + '</p></div><span class="hero-mark">' + (active() ? "● CONNECTED" : "○ DISCONNECTED") + '</span></section>' +
-      '<div class="metric-grid">' + metric("SSH sessions",state.connections.length,"Live in-memory sessions") + metric("CPU cores",cpu,"Reported by remote host") + metric("Kubernetes","Live query","kubectl availability depends on host") + metric("Docker","Live query","Docker CLI availability depends on host") + '</div>' +
+      '<div class="metric-grid">' + metric("SSH sessions",state.connections.length,"Live in-memory sessions") + metric("CPU cores",cpu,"Reported by remote host") + metric("Kubernetes pods",kube?.pods ?? "—",kube ? kube.running_pods+" running · "+kube.nodes+" nodes" : (inventory?.kubernetes_error||"Not available")) + metric("Docker containers",docker ? docker.running_containers+" / "+docker.total_containers : "—",docker ? "Running / total" : (inventory?.docker_error||"Not available")) + '</div>' +
       '<div class="split"><section class="panel"><div class="panel-head"><div><h2>Connected hosts</h2><p>Active SSH sessions on this server process</p></div><button class="button button-xs" id="refresh-overview">Refresh</button></div>' +
       (state.connections.length ? state.connections.map(c => '<div class="host-card"><div><strong>' + esc(c.username + "@" + c.host) + '</strong><small>' + esc("Port " + c.port + " · Connected " + new Date(c.connected_at * 1000).toLocaleString()) + '</small></div><button class="button button-xs button-danger" data-disconnect="' + esc(c.id) + '">Disconnect</button></div>').join("") : empty("No hosts connected","Connect to a Linux host to load live metrics and infrastructure inventory.")) +
       '</section><section class="panel"><div class="panel-head"><div><h2>Host snapshot</h2><p>Read-only host commands</p></div></div><div class="small muted">Memory</div><pre class="code-block">' + esc(memory) + '</pre><div class="small muted" style="margin-top:12px">Disk</div><pre class="code-block">' + esc(disk) + '</pre></section></div>' +
