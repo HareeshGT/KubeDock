@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -63,9 +64,18 @@ class RenameRequest(BaseModel):
     destination: str = Field(min_length=1, max_length=4096)
 
 
-def _require_token(authorization: str | None = Header(default=None)) -> None:
-    if not _TOKEN:
-        raise HTTPException(503, "Set KUBEDOCK_WEB_TOKEN before using the web API")
+def _require_token(
+    request: Request, authorization: str | None = Header(default=None)
+) -> None:
+    if not _TOKEN or len(_TOKEN) < 32:
+        raise HTTPException(503, "Set KUBEDOCK_WEB_TOKEN to a random value of at least 32 characters")
+    client_host = request.client.host if request.client else ""
+    try:
+        peer = ipaddress.ip_address(client_host)
+    except ValueError:
+        peer = None
+    if request.url.scheme != "https" and not (peer and peer.is_loopback):
+        raise HTTPException(403, "HTTPS is required for remote KubeDock access")
     scheme, _, supplied = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, _TOKEN):
         raise HTTPException(401, "A valid KubeDock access token is required")
@@ -331,8 +341,8 @@ def write_file(connection_id: str, payload: FileWriteRequest):
     connection, sftp = runtime.sftp(connection_id)
     try:
         target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
-        with sftp.open(target, "w") as handle:
-            handle.write(payload.content)
+        with sftp.open(target, "wb") as handle:
+            handle.write(payload.content.encode("utf-8"))
         _audit(connection_id, "files", "write", target, "succeeded")
         return {"path": target, "written_bytes": len(payload.content.encode("utf-8"))}
     except UnsafeOperation as exc:
