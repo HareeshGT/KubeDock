@@ -67,18 +67,6 @@ class SSHRuntime:
             raise ValueError("SSH port must be between 1 and 65535")
         if not password and not private_key:
             raise ValueError("Provide a password or a private key")
-        host_key = (host.lower(), int(port))
-        with self._lock:
-            active_for_host = sum(
-                1 for item in self._connections.values()
-                if item.host.lower() == host.lower() and item.port == int(port)
-            )
-            pending_for_host = self._pending.get(host_key, 0)
-            if active_for_host + pending_for_host >= 5:
-                raise ValueError("A maximum of five SSH sessions per remote host is allowed")
-            if len(self._connections) + sum(self._pending.values()) >= 25:
-                raise ValueError("The web runtime has reached its 25-session limit")
-            self._pending[host_key] = pending_for_host + 1
         client = paramiko.SSHClient()
         client.load_system_host_keys()
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
@@ -106,6 +94,18 @@ class SSHRuntime:
             if parsed is None:
                 raise ValueError("The supplied private key is invalid or unsupported")
             connect_args["pkey"] = parsed
+        host_key = (host.lower(), int(port))
+        with self._lock:
+            active_for_host = sum(
+                1 for item in self._connections.values()
+                if item.host.lower() == host.lower() and item.port == int(port)
+            )
+            pending_for_host = self._pending.get(host_key, 0)
+            if active_for_host + pending_for_host >= 5:
+                raise ValueError("A maximum of five SSH sessions per remote host is allowed")
+            if len(self._connections) + sum(self._pending.values()) >= 25:
+                raise ValueError("The web runtime has reached its 25-session limit")
+            self._pending[host_key] = pending_for_host + 1
         try:
             client.connect(**connect_args)
             transport = client.get_transport()
