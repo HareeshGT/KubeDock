@@ -44,6 +44,9 @@ A reverse proxy is also suitable when it terminates TLS and forwards the request
 | `KUBEDOCK_REMOTE_FILE_ROOT` | Restrict SFTP browsing to this absolute remote directory | remote user's home |
 | `KUBEDOCK_WEB_ALLOW_SHELL` | Enable arbitrary remote command execution when set to `1` | disabled |
 | `KUBEDOCK_WEB_AUDIT_DB` | Path to local SQLite operation metadata | `~/.kubedock/web_portal_audit.sqlite3` |
+| `KUBEDOCK_AI_API_KEY` | API key for an OpenAI-compatible AI provider | unset |
+| `KUBEDOCK_AI_MODEL` | Model identifier used by Ops Mind | unset |
+| `KUBEDOCK_AI_BASE_URL` | OpenAI-compatible chat completions endpoint or API base URL | OpenAI API URL |
 
 Arbitrary remote shell execution is deliberately disabled by default. Enabling it grants the authenticated token holder the shell permissions of the SSH account. Keep the token private and restrict network access.
 
@@ -53,9 +56,9 @@ Arbitrary remote shell execution is deliberately disabled by default. Enabling i
 - **Compute & SSH:** establish/disconnect multiple in-memory SSH sessions and inspect host metrics.
 - **Kubernetes:** query pods, deployments, services, nodes, namespaces, events, ingresses, StatefulSets and DaemonSets; view pod logs; scale deployments and delete pods with explicit confirmation. Mutations to protected system namespaces are blocked.
 - **Docker:** list containers, images, volumes and networks; start, stop, restart and remove containers with explicit confirmation.
-- **Remote files:** browse within the configured root, open/edit UTF-8 files up to 2 MB, create folders and delete individual files with confirmation. Directory deletion is disabled. Existing symlinks are resolved and checked against the configured root.
+- **Remote files:** browse/search within the configured root, open/edit UTF-8 files up to 2 MB, upload/download files up to 8 MB, rename files, create folders and delete individual files with confirmation. Directory deletion is disabled. Existing symlinks are resolved and checked against the configured root.
 - **Terminal:** opt-in remote shell command execution with confirmation and audit metadata.
-- **Ops Mind:** collect read-only host, Kubernetes and Docker evidence; view the local operation audit trail. This is evidence collection, not an AI diagnosis or autonomous remediation.
+- **Ops Mind:** collect read-only host, Kubernetes and Docker evidence; optionally submit that evidence and an investigation question to a server-configured OpenAI-compatible provider; view the local operation audit trail. AI output is advisory and never executes remediation.
 - **Settings:** view the runtime's active security/configuration posture.
 
 ## API
@@ -64,10 +67,10 @@ The FastAPI schema is available at `/docs` on the local server. Authenticated en
 
 ## Dependencies and licenses
 
-Direct runtime dependencies are FastAPI (MIT), Uvicorn (BSD-3-Clause), and Paramiko (LGPL-2.1-or-later). Paramiko is already a KubeDock dependency. No proprietary frontend component or third-party browser runtime is introduced. Review the resolved transitive dependency licenses for each release build; the direct-dependency list is not a substitute for a generated SBOM/license audit.
+Direct runtime dependencies are FastAPI (MIT), Pydantic (MIT), Uvicorn (BSD-3-Clause), and Paramiko (LGPL-2.1-or-later). Paramiko is already a KubeDock dependency. No proprietary frontend component or third-party browser runtime is introduced. Review the resolved transitive dependency licenses for each release build; the direct-dependency list is not a substitute for a generated SBOM/license audit.
 
 ## Current limitations — do not treat this as desktop feature parity
 
-This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, multi-user accounts/RBAC, per-user authorization scopes, cluster-context selection, Kubernetes mutation coverage beyond pod deletion/deployment scale, Docker exec/pull/build, file upload/download/search, interactive streaming terminal, AI provider configuration/investigations, settings/theme persistence, and browser end-to-end tests have not been migrated. The single bearer token is an administrator credential, not multi-user access control.
+This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, multi-user accounts/RBAC, per-user authorization scopes, cluster-context selection, Kubernetes mutation coverage beyond pod deletion/deployment scale/restart, Docker exec/build, file upload/download/search, interactive streaming terminal, multi-user accounts/RBAC, settings/theme persistence, and browser end-to-end tests have not been migrated. The single bearer token is an administrator credential, not multi-user access control. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
 
 No existing desktop files are modified by this web portal work. The existing embedded Web App remains available through the desktop application as before.
