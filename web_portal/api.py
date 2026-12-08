@@ -36,6 +36,7 @@ except json.JSONDecodeError as exc:
 if not isinstance(_USER_TOKENS, dict):
     raise RuntimeError("KUBEDOCK_WEB_USERS must be a JSON object")
 _CURRENT_USER: ContextVar[str] = ContextVar("kubedock_web_user", default="single-admin")
+_CURRENT_ROLE: ContextVar[str] = ContextVar("kubedock_web_role", default="admin")
 _AUDIT_DB = Path(os.environ.get(
     "KUBEDOCK_WEB_AUDIT_DB",
     str(Path.home() / ".kubedock" / "web_portal_audit.sqlite3"),
@@ -123,6 +124,7 @@ def _require_token(
     request.state.username = matched_user
     request.state.role = matched_role
     _CURRENT_USER.set(matched_user)
+    _CURRENT_ROLE.set(matched_role)
 
 
 def _require_operator(
@@ -877,6 +879,9 @@ def settings():
         "remote_transport": "HTTPS required for non-loopback clients",
         "ai_provider": (os.environ.get("KUBEDOCK_AI_MODEL", "not configured") if os.environ.get("KUBEDOCK_AI_API_KEY") else "not configured"),
         "multi_user_access": bool(_USER_TOKENS),
+        "access_role": _CURRENT_ROLE.get(),
+        "can_operate": _CURRENT_ROLE.get() in {"admin", "operator"},
+        "can_use_shell": _CURRENT_ROLE.get() == "admin" and os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() in {"1", "true", "yes"},
     }
 
 
