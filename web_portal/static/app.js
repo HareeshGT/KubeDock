@@ -2,7 +2,7 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", connections:[], active:"", kubeContext:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", connections:[], active:"", kubeContext:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
@@ -61,6 +61,10 @@
         return;
       }
       await refreshConnections();
+      const access = await api("/api/settings");
+      state.role = access.access_role || "viewer";
+      $("#quick-connect").classList.toggle("hidden", !["admin","operator"].includes(state.role));
+      $("#navigation [data-page=terminal]").classList.toggle("hidden", state.role !== "admin");
       const renderers = {overview:renderOverview,kubernetes:renderKubernetes,docker:renderDocker,compute:renderCompute,files:renderFiles,terminal:renderTerminal,ops:renderOps,settings:renderSettings};
       await renderers[state.page]();
     } catch (error) {
