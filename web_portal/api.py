@@ -831,6 +831,8 @@ def kubernetes_apply(connection_id: str, payload: KubernetesApplyRequest, contex
     kind = str(manifest.get("kind", ""))
     api_version = str(manifest.get("apiVersion", ""))
     metadata = manifest.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise HTTPException(400, "Kubernetes manifest metadata must be an object")
     name = str(metadata.get("name", ""))
     namespace = str(metadata.get("namespace", "default"))
     allowed_kinds = {
