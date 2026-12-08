@@ -1,6 +1,7 @@
 """Authenticated REST API for the standalone KubeDock web application."""
 from __future__ import annotations
 
+import base64
 import hmac
 import ipaddress
 import json
@@ -58,6 +59,11 @@ class DockerImageRequest(ConfirmRequest):
 class FileWriteRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     content: str = Field(max_length=2_000_000)
+
+
+class FileUploadRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    content_base64: str = Field(max_length=11_200_000)
 
 
 class FilePathRequest(BaseModel):
@@ -394,6 +400,86 @@ def write_file(connection_id: str, payload: FileWriteRequest):
     except OSError as exc:
         _audit(connection_id, "files", "write", payload.path, "failed", 500)
         raise HTTPException(400, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.post("/files/upload", dependencies=[Depends(_require_token)])
+def upload_file(connection_id: str, payload: FileUploadRequest):
+    try:
+        data = base64.b64decode(payload.content_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(400, "Invalid base64 file payload") from exc
+    if len(data) > 8_000_000:
+        raise HTTPException(413, "Uploads are limited to 8 MB")
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        target = _safe_sftp_path(sftp, payload.path, _remote_root(connection_id, sftp), allow_missing=True)
+        with sftp.open(target, "wb") as handle:
+            handle.write(data)
+        _audit(connection_id, "files", "upload", target, "succeeded")
+        return {"path": target, "written_bytes": len(data)}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        _audit(connection_id, "files", "upload", payload.path, "failed", 500)
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.get("/files/download", dependencies=[Depends(_require_token)])
+def download_file(connection_id: str, path: str):
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        target = _safe_sftp_path(sftp, path, _remote_root(connection_id, sftp))
+        info = sftp.stat(target)
+        if info.st_size > 8_000_000:
+            raise HTTPException(413, "Downloads are limited to 8 MB")
+        with sftp.open(target, "rb") as handle:
+            data = handle.read(8_000_001)
+        return {"path": target, "content_base64": base64.b64encode(data).decode("ascii"), "size": len(data)}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.get("/files/search", dependencies=[Depends(_require_token)])
+def search_files(connection_id: str, q: str, path: str = "", limit: int = 100):
+    if not q or len(q) > 128:
+        raise HTTPException(400, "Search text must contain 1 to 128 characters")
+    limit = max(1, min(int(limit), 200))
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        root = _remote_root(connection_id, sftp)
+        start = _safe_sftp_path(sftp, path, root)
+        pending = [start]
+        matches = []
+        visited = 0
+        while pending and visited < 5000 and len(matches) < limit:
+            current = pending.pop()
+            for item in sftp.listdir_attr(current):
+                visited += 1
+                full_path = posixpath.join(current, item.filename)
+                if q.casefold() in item.filename.casefold():
+                    matches.append({
+                        "name": item.filename, "path": full_path,
+                        "is_dir": bool(item.st_mode & 0o040000),
+                        "size": int(item.st_size),
+                    })
+                # Do not follow symbolic links during recursive traversal.
+                if item.st_mode & 0o040000 and not item.st_mode & 0o120000:
+                    pending.append(full_path)
+                if visited >= 5000 or len(matches) >= limit:
+                    break
+        return {"items": matches, "visited": visited, "truncated": bool(pending)}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(404, str(exc)) from exc
     finally:
         sftp.close()
 
