@@ -147,8 +147,8 @@
   async function renderDocker() {
     if (!requireHost()) {content.innerHTML=heading("Docker","Connect to a host with Docker CLI access.")+empty("No SSH host","Connect to a remote host first.");return;}
     content.innerHTML=heading("Docker","Inspect containers and images on the active remote host.")+
-      '<div class="toolbar"><select id="docker-view"><option value="containers">Containers</option><option value="images">Images</option><option value="volumes">Volumes</option><option value="networks">Networks</option></select><button class="button button-primary" id="docker-refresh">Refresh inventory</button></div><section class="panel"><div class="panel-head"><div><h2 id="docker-title">Containers</h2><p id="docker-count">Live Docker CLI results</p></div><span class="status">Remote host</span></div><div id="docker-results">'+empty("Loading","Querying Docker on the active host…")+'</div></section>';
-    $("#docker-refresh").addEventListener("click",loadDocker);$("#docker-view").addEventListener("change",loadDocker);await loadDocker();
+      '<div class="toolbar"><select id="docker-view"><option value="containers">Containers</option><option value="images">Images</option><option value="volumes">Volumes</option><option value="networks">Networks</option></select><button class="button button-primary" id="docker-pull">＋ Pull image</button><button class="button button-primary" id="docker-refresh">Refresh inventory</button></div><section class="panel"><div class="panel-head"><div><h2 id="docker-title">Containers</h2><p id="docker-count">Live Docker CLI results</p></div><span class="status">Remote host</span></div><div id="docker-results">'+empty("Loading","Querying Docker on the active host…")+'</div></section>';
+    $("#docker-refresh").addEventListener("click",loadDocker);$("#docker-view").addEventListener("change",loadDocker);$("#docker-pull").addEventListener("click",dockerPull);await loadDocker();
   }
   async function loadDocker() {
     const view=$("#docker-view").value;$("#docker-title").textContent=view[0].toUpperCase()+view.slice(1);$("#docker-results").innerHTML='<div class="empty">Loading Docker inventory…</div>';
@@ -163,6 +163,11 @@
       $("#docker-results").innerHTML='<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
       $("#docker-results").querySelectorAll("[data-docker-action]").forEach(b=>b.addEventListener("click",()=>dockerAction(b.dataset.id,b.dataset.dockerAction)));
     }catch(e){$("#docker-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function dockerPull(){
+    const image=prompt("Docker image reference (for example nginx:latest):");if(!image)return;
+    if(!confirm("Pull image "+image+" on the remote Docker host?"))return;
+    try{await api("/api/docker/images/pull?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,image}});toast("Image pull completed.");await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerAction(id,action){if(!confirm(action.toUpperCase()+" container "+id+"? This changes the remote Docker host."))return;try{await api("/api/docker/containers/"+encodeURIComponent(id)+"/"+action+"?"+query({connection_id:active()}),{method:"POST",body:{confirm:true}});toast("Docker "+action+" completed.");await loadDocker();}catch(e){toast(e.message,true);}}
   async function renderCompute(){
