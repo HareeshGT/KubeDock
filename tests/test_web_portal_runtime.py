@@ -62,6 +62,9 @@ class WebPortalBoundaryTests(unittest.TestCase):
         self.assertIn("/api/docker/compose", paths)
         self.assertIn("/api/system/identity", paths)
         self.assertIn("/api/system/{kind}", paths)
+        self.assertIn("/api/system/process/terminate", paths)
+        self.assertIn("/api/system/service", paths)
+        self.assertIn("/api/system/power", paths)
         self.assertIn("/api/terminal/execute", paths)
         self.assertIn("/api/terminal/ws", paths)
 
