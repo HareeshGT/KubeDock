@@ -2,7 +2,7 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", connections:[], active:"", kubeContext:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", connections:[], active:"", kubeContext:"", terminalSocket:null, filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
@@ -320,10 +320,49 @@
   async function renderTerminal(){
     if(!requireHost()){content.innerHTML=heading("Terminal","Connect to a host first.")+empty("No host connected","Terminal commands run on the selected remote machine.");return;}
     let settings={};try{settings=await api("/api/settings");}catch(e){}
-    content.innerHTML=heading("Remote terminal","Run a command on the active SSH host. Each execution is audited.")+
-      (settings.can_use_shell?'':'<div class="notice">Remote shell is disabled by default. Set <code>KUBEDOCK_WEB_ALLOW_SHELL=1</code> in the server environment and restart the web service to enable it.</div>')+
-      '<section class="panel"><div class="panel-head"><div><h2>Command runner</h2><p>Commands execute with the SSH user&#39;s remote permissions.</p></div><span class="status warn">Privileged capability</span></div><form id="terminal-form"><label>Command<textarea id="terminal-command" rows="4" placeholder="kubectl get pods -A" '+(settings.can_use_shell?'':'disabled')+'></textarea></label><div class="dialog-actions"><button class="button button-primary" '+(settings.can_use_shell?'':'disabled')+'>Run command</button></div></form></section><section class="panel"><div class="panel-head"><h2>Command output</h2><span class="small muted" id="terminal-status">No command executed</span></div><pre class="code-block" id="terminal-output">Output will appear here.</pre></section>';
+    content.innerHTML=heading("Remote terminal","Run commands or open a streamed interactive SSH shell.")+
+      (settings.can_use_shell?'':'<div class="notice">Interactive shell is disabled for this token or by default. Set <code>KUBEDOCK_WEB_ALLOW_SHELL=1</code> and use an administrator token to enable it.</div>')+
+      '<section class="panel"><div class="panel-head"><div><h2>Interactive SSH shell</h2><p>Stream input and output over an authenticated WebSocket.</p></div><div class="table-actions"><span class="status warn" id="terminal-stream-status">Disconnected</span><button class="button button-primary" id="terminal-stream-start" '+(settings.can_use_shell?'':'disabled')+'>Start shell</button><button class="button" id="terminal-stream-close" disabled>Close</button></div></div><pre class="code-block" id="terminal-stream-output">Interactive terminal output will appear here.</pre><div class="toolbar" style="margin-top:12px"><input id="terminal-stream-input" placeholder="Type a command or terminal input" disabled><button class="button" id="terminal-stream-send" disabled>Send</button></div></section>'+
+      '<section class="panel"><div class="panel-head"><div><h2>One-shot command runner</h2><p>Each execution is audited separately.</p></div></div><form id="terminal-form"><label>Command<textarea id="terminal-command" rows="4" placeholder="kubectl get pods -A" '+(settings.can_use_shell?'':'disabled')+'></textarea></label><div class="dialog-actions"><button class="button button-primary" '+(settings.can_use_shell?'':'disabled')+'>Run command</button></div></form></section><section class="panel"><div class="panel-head"><h2>Command output</h2><span class="small muted" id="terminal-status">No command executed</span></div><pre class="code-block" id="terminal-output">Output will appear here.</pre></section>';
+    $("#terminal-stream-start").addEventListener("click",startInteractiveTerminal);
+    $("#terminal-stream-close").addEventListener("click",closeInteractiveTerminal);
+    $("#terminal-stream-send").addEventListener("click",sendTerminalInput);
+    $("#terminal-stream-input").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();sendTerminalInput();}});
     $("#terminal-form").addEventListener("submit",async e=>{e.preventDefault();const command=$("#terminal-command").value.trim();if(!command)return;if(!confirm("Execute this command on the remote host?\n\n"+command))return;$("#terminal-status").textContent="Running…";try{const d=await api("/api/terminal/execute?"+query({connection_id:active(),command,confirm:"true"}),{method:"POST"});$("#terminal-output").textContent=d.stdout+(d.stderr?"\n"+d.stderr:"");$("#terminal-status").textContent="Exit code "+d.exit_code; }catch(err){$("#terminal-output").textContent=err.message;$("#terminal-status").textContent="Failed";}});
+  }
+  function startInteractiveTerminal(){
+    if(state.terminalSocket && state.terminalSocket.readyState===WebSocket.OPEN)return;
+    const scheme=location.protocol==="https:"?"wss:":"ws:";
+    const socket=new WebSocket(scheme+"//"+location.host+"/api/terminal/ws?"+query({connection_id:active()}));
+    state.terminalSocket=socket;$("#terminal-stream-status").textContent="Connecting…";
+    socket.addEventListener("open",()=>socket.send(JSON.stringify({token:state.token})));
+    socket.addEventListener("message",event=>{
+      let message;try{message=JSON.parse(event.data);}catch(e){return;}
+      if(message.type==="ready"){
+        $("#terminal-stream-status").textContent="Connected";
+        $("#terminal-stream-input").disabled=false;$("#terminal-stream-send").disabled=false;$("#terminal-stream-close").disabled=false;$("#terminal-stream-start").disabled=true;
+      }else if(message.type==="output"){
+        const output=$("#terminal-stream-output");output.textContent=(output.textContent+message.data).slice(-200000);output.scrollTop=output.scrollHeight;
+      }else if(message.type==="exit"){
+        $("#terminal-stream-status").textContent="Exited ("+message.code+")";closeInteractiveTerminal(false);
+      }else if(message.type==="error"){toast(message.message||"Terminal error",true);}
+    });
+    socket.addEventListener("close",()=>{if($("#terminal-stream-status"))$("#terminal-stream-status").textContent="Disconnected";$("#terminal-stream-input").disabled=true;$("#terminal-stream-send").disabled=true;$("#terminal-stream-close").disabled=true;$("#terminal-stream-start").disabled=false;});
+    socket.addEventListener("error",()=>toast("Interactive terminal connection failed.",true));
+  }
+  function sendTerminalInput(){
+    const socket=state.terminalSocket;if(!socket||socket.readyState!==WebSocket.OPEN)return;
+    const input=$("#terminal-stream-input"),data=input.value;if(!data)return;
+    socket.send(JSON.stringify({type:"input",data:data+"\n"}));input.value="";
+  }
+  function closeInteractiveTerminal(closeSocket=true){
+    const socket=state.terminalSocket;state.terminalSocket=null;
+    if(socket&&socket.readyState===WebSocket.OPEN){if(closeSocket)socket.send(JSON.stringify({type:"close"}));socket.close();}
+    if($("#terminal-stream-status"))$("#terminal-stream-status").textContent="Disconnected";
+    if($("#terminal-stream-input"))$("#terminal-stream-input").disabled=true;
+    if($("#terminal-stream-send"))$("#terminal-stream-send").disabled=true;
+    if($("#terminal-stream-close"))$("#terminal-stream-close").disabled=true;
+    if($("#terminal-stream-start"))$("#terminal-stream-start").disabled=false;
   }
   async function renderOps(){
     if(!requireHost()){content.innerHTML=heading("Ops Mind","Read-only evidence collection from a remote host.")+empty("No host connected","Connect to a host to collect operational evidence.");return;}
