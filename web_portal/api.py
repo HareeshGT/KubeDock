@@ -629,6 +629,8 @@ def docker_containers(connection_id: str, all: bool = True):
 
 @router.post("/docker/containers/create", dependencies=[Depends(_require_operator)])
 def docker_create_container(connection_id: str, payload: DockerCreateRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
     image = payload.image.strip()
     name = (payload.name or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}", image):
@@ -648,7 +650,7 @@ def docker_create_container(connection_id: str, payload: DockerCreateRequest):
     for key, value in payload.environment.items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key):
             raise HTTPException(400, "Invalid environment variable name")
-        if len(value) > 4096 or "\\x00" in value:
+        if len(value) > 4096 or "\x00" in value:
             raise HTTPException(400, "Environment values are limited to 4096 characters")
         args += ["-e", key + "=" + value]
     args.append(image)
@@ -670,6 +672,8 @@ def docker_create_container(connection_id: str, payload: DockerCreateRequest):
 
 @router.post("/docker/resources/remove", dependencies=[Depends(_require_operator)])
 def docker_remove_resource(connection_id: str, payload: DockerResourceRemoveRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
     kind = payload.kind.strip().lower()
     identifier = payload.identifier.strip()
     if kind not in {"images", "volumes", "networks"}:
@@ -703,6 +707,8 @@ def docker_compose_projects(connection_id: str):
 
 @router.post("/docker/compose/action", dependencies=[Depends(_require_operator)])
 def docker_compose_action(connection_id: str, payload: DockerComposeActionRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
     project = payload.project.strip()
     action = payload.action.strip().lower()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", project):
@@ -722,7 +728,7 @@ def docker_compose_action(connection_id: str, payload: DockerComposeActionReques
         raise HTTPException(409, "Compose project has no discoverable configuration file")
     args = ["docker", "compose", "-p", project]
     for path in config_files:
-        if not isinstance(path, str) or not path.startswith("/") or "\\x00" in path:
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
             raise HTTPException(400, "Compose configuration path is invalid")
         args += ["-f", path]
     args += ["up", "-d"] if action == "up" else ["down"] if action == "down" else [action]
