@@ -239,6 +239,7 @@ def health():
     return {
         "status": "ok", "application": "KubeDock Web",
         "runtime": "standalone-ssh", "token_configured": bool(_TOKEN) or bool(_USER_TOKENS),
+        "multi_user_access": bool(_USER_TOKENS),
         "active_connections": len(runtime.list()),
     }
 
@@ -871,7 +872,7 @@ def settings():
     return {
         "remote_shell_enabled": os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() in {"1", "true", "yes"},
         "file_root": _FILE_ROOT or "remote user's home directory",
-        "token_configured": bool(_TOKEN),
+        "token_configured": bool(_TOKEN) or bool(_USER_TOKENS),
         "ssh_host_key_policy": "strict system known_hosts verification",
         "remote_transport": "HTTPS required for non-loopback clients",
         "ai_provider": (os.environ.get("KUBEDOCK_AI_MODEL", "not configured") if os.environ.get("KUBEDOCK_AI_API_KEY") else "not configured"),
