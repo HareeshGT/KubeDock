@@ -471,8 +471,11 @@ def remote_service_action(connection_id: str, payload: ServiceActionRequest):
     elif family == "windows":
         verb = {"start": "Start-Service", "stop": "Stop-Service", "restart": "Restart-Service"}[action]
         command = f"powershell -NoProfile -Command \"{verb} -Name '{name}' -ErrorAction Stop\""
+    elif family == "macos":
+        safe_name = shlex.quote(name)
+        command = f"launchctl stop {safe_name}; launchctl start {safe_name}" if action == "restart" else f"launchctl {action} {safe_name}"
     else:
-        raise HTTPException(501, "Service actions are supported only on Linux and Windows")
+        raise HTTPException(501, "Service actions are supported only on Linux, macOS and Windows")
     try:
         result = runtime.execute(connection_id, command, timeout=30)
         status = "succeeded" if result["exit_code"] == 0 else "failed"
