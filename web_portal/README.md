@@ -33,7 +33,7 @@ A reverse proxy is also suitable when it terminates TLS and forwards the request
 Build the standalone web image from the repository root:
 
 ```bash
-docker build -f web_portal/Dockerfile -t kubedock-web .
+docker build -f web_portal/Dockerfile -t kubedock-web web_portal
 ```
 
 Run it with a persistent audit volume and the SSH account's verified known-hosts file. For direct TLS, override the image command and mount your certificate/key:
