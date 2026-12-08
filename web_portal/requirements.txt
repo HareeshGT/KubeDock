@@ -1,3 +1,10 @@
-# Web portal runtime dependencies. Verify transitive licenses before adding packages.
+# Standalone web runtime dependencies.
+# Direct package licenses:
+#   FastAPI: MIT
+#   Uvicorn: BSD-3-Clause
+#   Paramiko: LGPL-2.1-or-later
+# Paramiko is already used by the desktop application; it is required here
+# because the standalone server owns its own SSH sessions without PyQt.
 fastapi>=0.110,<1.0
-uvicorn[standard]>=0.29,<1.0
+uvicorn>=0.29,<1.0
+paramiko>=3.0,<5.0
