@@ -27,6 +27,7 @@
   const pageTitle = {overview:"Overview",kubernetes:"Kubernetes",docker:"Docker",compute:"Compute & SSH",files:"File Manager",terminal:"Terminal",ops:"Ops Mind",settings:"Settings"};
   function setPage(page) {
     if (!pageTitle[page]) page = "overview";
+    if (state.page === "terminal" && page !== "terminal" && state.terminalSocket) closeInteractiveTerminal();
     state.page = page;
     document.querySelectorAll(".nav-link").forEach(link => link.classList.toggle("active", link.dataset.page === page));
     $("#page-name").textContent = pageTitle[page];
@@ -347,7 +348,7 @@
         $("#terminal-stream-status").textContent="Exited ("+message.code+")";closeInteractiveTerminal(false);
       }else if(message.type==="error"){toast(message.message||"Terminal error",true);}
     });
-    socket.addEventListener("close",()=>{if($("#terminal-stream-status"))$("#terminal-stream-status").textContent="Disconnected";$("#terminal-stream-input").disabled=true;$("#terminal-stream-send").disabled=true;$("#terminal-stream-close").disabled=true;$("#terminal-stream-start").disabled=false;});
+    socket.addEventListener("close",()=>{if($("#terminal-stream-status"))$("#terminal-stream-status").textContent="Disconnected";if($("#terminal-stream-input"))$("#terminal-stream-input").disabled=true;if($("#terminal-stream-send"))$("#terminal-stream-send").disabled=true;if($("#terminal-stream-close"))$("#terminal-stream-close").disabled=true;if($("#terminal-stream-start"))$("#terminal-stream-start").disabled=false;});
     socket.addEventListener("error",()=>toast("Interactive terminal connection failed.",true));
   }
   function sendTerminalInput(){
@@ -390,7 +391,7 @@
     content.innerHTML=heading("Settings","Runtime configuration and security posture.")+
       '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Access token</strong><small>Browser token stored in session storage</small></div><button class="button button-xs" id="change-token">Change</button></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.remote_shell_enabled?"warn":"good")+'">'+(d.remote_shell_enabled?"Enabled":"Disabled")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Current role</div><p>'+esc(d.access_role||"unknown")+'</p><div class="small muted">Access model</div><p>'+esc(d.multi_user_access?"Role-based access tokens":"Single administrator token")+'</p><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser&#39;s persistent storage.</div><button class="button button-danger" id="logout">Clear browser access token</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user&#39;s KubeDock data directory.</p>';
     $("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
-    $("#logout").addEventListener("click",()=>{state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
+    $("#logout").addEventListener("click",()=>{if(state.terminalSocket)closeInteractiveTerminal();state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
   }
   function openConnect(){if(!state.token){$("#token-dialog").showModal();return;}$("#connect-dialog").showModal();}
   async function disconnect(id){if(!confirm("Disconnect this SSH session?"))return;try{await api("/api/connections/"+encodeURIComponent(id),{method:"DELETE"});if(state.active===id)state.active="";toast("SSH session disconnected.");await render();}catch(e){toast(e.message,true);}}
