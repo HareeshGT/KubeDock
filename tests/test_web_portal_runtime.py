@@ -3,8 +3,11 @@ import posixpath
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from web_portal import api as web_api
 from web_portal.api import _ensure_mutable_namespace, _require_admin, _require_operator, _safe_sftp_path
 from web_portal.app import app
 from web_portal.runtime import SSHRuntime, UnsafeOperation, safe_remote_path
@@ -98,6 +101,42 @@ class RoleBoundaryTests(unittest.TestCase):
         request = SimpleNamespace(state=SimpleNamespace(role="admin"))
         _require_operator(request)
         _require_admin(request)
+
+
+class WebAPIRoleTests(unittest.TestCase):
+    def test_viewer_can_read_settings_but_cannot_create_ssh_sessions(self):
+        token = "v" * 48
+        users = {"read-only": {"token": token, "role": "viewer"}}
+        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
+            with TestClient(app) as client:
+                headers = {"Authorization": "Bearer " + token}
+                settings = client.get("/api/settings", headers=headers)
+                self.assertEqual(settings.status_code, 200)
+                self.assertEqual(settings.json()["access_role"], "viewer")
+                response = client.post(
+                    "/api/connections",
+                    headers=headers,
+                    json={"host": "127.0.0.1", "username": "viewer", "password": "not-used"},
+                )
+                self.assertEqual(response.status_code, 403)
+
+    def test_operator_cannot_use_administrator_terminal(self):
+        token = "o" * 48
+        users = {"ops": {"token": token, "role": "operator"}}
+        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/terminal/execute",
+                    params={"connection_id": "no-session", "command": "id", "confirm": "true"},
+                    headers={"Authorization": "Bearer " + token},
+                )
+                self.assertEqual(response.status_code, 403)
+
+    def test_invalid_token_is_rejected(self):
+        with patch.object(web_api, "_USER_TOKENS", {}), patch.object(web_api, "_TOKEN", "a" * 48):
+            with TestClient(app) as client:
+                response = client.get("/api/settings", headers={"Authorization": "Bearer " + "b" * 48})
+                self.assertEqual(response.status_code, 401)
 
 
 class SSHRuntimeTests(unittest.TestCase):
