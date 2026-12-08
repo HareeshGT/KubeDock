@@ -437,6 +437,96 @@ def operations(limit: int = 100):
     return {"items": [dict(row) for row in rows]}
 
 
+@router.get("/kubernetes/pods/{name}/logs", dependencies=[Depends(_require_token)])
+def pod_logs(name: str, connection_id: str, namespace: str = "default", tail: int = 200):
+    name, namespace = _resource_name(name), _resource_name(namespace)
+    tail = max(1, min(int(tail), 2000))
+    output = _run(
+        connection_id,
+        f"kubectl -n {shlex.quote(namespace)} logs {shlex.quote(name)} --all-containers=true --tail={tail}",
+        timeout=45,
+    )
+    return {"name": name, "namespace": namespace, "logs": output}
+
+
+@router.get("/docker/containers/{container_id}/inspect", dependencies=[Depends(_require_token)])
+def docker_inspect(container_id: str, connection_id: str):
+    if not _ID_RE.fullmatch(container_id or ""):
+        raise HTTPException(400, "Invalid container identifier")
+    output = _run(connection_id, f"docker inspect {shlex.quote(container_id)}", timeout=30)
+    try:
+        return {"item": json.loads(output)[0]}
+    except (json.JSONDecodeError, IndexError, TypeError) as exc:
+        raise HTTPException(502, "Docker returned invalid inspect data") from exc
+
+
+@router.get("/docker/containers/{container_id}/logs", dependencies=[Depends(_require_token)])
+def docker_logs(container_id: str, connection_id: str, tail: int = 200):
+    if not _ID_RE.fullmatch(container_id or ""):
+        raise HTTPException(400, "Invalid container identifier")
+    tail = max(1, min(int(tail), 2000))
+    output = _run(connection_id, f"docker logs --tail={tail} {shlex.quote(container_id)} 2>&1", timeout=30)
+    return {"logs": output}
+
+
+@router.get("/docker/volumes", dependencies=[Depends(_require_token)])
+def docker_volumes(connection_id: str):
+    output = _run(connection_id, "docker volume ls --format '{{json .}}'", timeout=30)
+    items = []
+    for line in output.splitlines():
+        try:
+            items.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return {"items": items}
+
+
+@router.get("/docker/networks", dependencies=[Depends(_require_token)])
+def docker_networks(connection_id: str):
+    output = _run(connection_id, "docker network ls --format '{{json .}}'", timeout=30)
+    items = []
+    for line in output.splitlines():
+        try:
+            items.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return {"items": items}
+
+
+@router.get("/ops-mind/snapshot", dependencies=[Depends(_require_token)])
+def ops_mind_snapshot(connection_id: str):
+    """Collect read-only evidence; this endpoint does not claim an AI diagnosis."""
+    _connection(connection_id)
+    evidence = {}
+    checks = {
+        "host": "hostname && uname -srmo && uptime",
+        "cpu": "nproc && (cat /proc/loadavg 2>/dev/null || true)",
+        "memory": "free -h",
+        "disk": "df -h",
+        "kubernetes_nodes": "kubectl get nodes -o wide",
+        "kubernetes_events": "kubectl get events -A --sort-by=.lastTimestamp",
+        "docker": "docker ps -a",
+    }
+    for key, command in checks.items():
+        try:
+            evidence[key] = {"status": "collected", "output": _run(connection_id, command, timeout=35)[:12000]}
+        except HTTPException as exc:
+            evidence[key] = {"status": "unavailable", "reason": str(exc.detail)[:500]}
+    return {"collected_at": time.time(), "mode": "read-only evidence collection", "evidence": evidence}
+
+
+@router.get("/settings", dependencies=[Depends(_require_token)])
+def settings():
+    return {
+        "remote_shell_enabled": os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() in {"1", "true", "yes"},
+        "file_root": _FILE_ROOT or "remote user's home directory",
+        "token_configured": bool(_TOKEN),
+        "ssh_host_key_policy": "strict system known_hosts verification",
+        "remote_transport": "HTTPS required for non-loopback clients",
+        "ai_provider": "not configured in standalone web runtime",
+    }
+
+
 @router.on_event("shutdown")
 def shutdown_runtime():
     runtime.close()
