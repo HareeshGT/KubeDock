@@ -212,6 +212,36 @@ def disconnect(connection_id: str):
     return {"status": "disconnected"}
 
 
+@router.get("/overview", dependencies=[Depends(_require_token)])
+def overview(connection_id: str):
+    _connection(connection_id)
+    result: dict[str, Any] = {"host": None, "kubernetes": None, "docker": None}
+    try:
+        host = _run(connection_id, "hostname", timeout=10).strip()
+        result["host"] = host
+    except HTTPException as exc:
+        result["host_error"] = str(exc.detail)[:300]
+    try:
+        pods = json.loads(_run(connection_id, "kubectl get pods -A -o json", timeout=45))
+        nodes = json.loads(_run(connection_id, "kubectl get nodes -o json", timeout=45))
+        deployments = json.loads(_run(connection_id, "kubectl get deployments -A -o json", timeout=45))
+        items = pods.get("items", [])
+        result["kubernetes"] = {
+            "pods": len(items), "running_pods": sum(1 for item in items if (item.get("status") or {}).get("phase") == "Running"),
+            "nodes": len(nodes.get("items", [])), "deployments": len(deployments.get("items", [])),
+        }
+    except (HTTPException, json.JSONDecodeError) as exc:
+        result["kubernetes_error"] = (str(exc.detail) if isinstance(exc, HTTPException) else "kubectl returned invalid JSON")[:300]
+    try:
+        running = _run(connection_id, "docker ps -q", timeout=20).splitlines()
+        total = _run(connection_id, "docker ps -aq", timeout=20).splitlines()
+        result["docker"] = {"running_containers": len([x for x in running if x.strip()]),
+                            "total_containers": len([x for x in total if x.strip()])}
+    except HTTPException as exc:
+        result["docker_error"] = str(exc.detail)[:300]
+    return result
+
+
 @router.get("/connections/{connection_id}/system", dependencies=[Depends(_require_token)])
 def system_info(connection_id: str):
     _connection(connection_id)
