@@ -2,7 +2,7 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", connections:[], active:"", filePath:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", connections:[], active:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
@@ -174,14 +174,14 @@
       '<div class="toolbar"><input id="file-path" placeholder="Remote path" value="'+esc(state.filePath)+'"><button class="button button-primary" id="file-go">Open path</button><button class="button" id="file-up">Parent</button><button class="button" id="file-mkdir">＋ Folder</button></div><section class="panel"><div class="panel-head"><div><h2>Remote directory</h2><p id="file-current-path">Loading…</p></div><button class="button button-xs" id="file-refresh">Refresh</button></div><div id="file-results">'+empty("Loading","Reading remote directory…")+'</div></section><p class="footer-note">Directory deletion is disabled. Text editor is limited to UTF-8 files up to 2 MB. File root is controlled by KUBEDOCK_REMOTE_FILE_ROOT or defaults to the remote user's home directory.</p>';
     $("#file-go").addEventListener("click",()=>{state.filePath=$("#file-path").value;loadFiles();});
     $("#file-path").addEventListener("keydown",e=>{if(e.key==="Enter"){state.filePath=e.target.value;loadFiles();}});
-    $("#file-up").addEventListener("click",()=>{const p=state.filePath.replace(/\/$/,"").split("/");p.pop();state.filePath=p.join("/")||".";loadFiles();});
+    $("#file-up").addEventListener("click",()=>{if(state.filePath===state.fileRoot)return;const p=state.filePath.replace(/\/$/,"").split("/");p.pop();const parent=p.join("/")||"/";state.filePath=parent.length<state.fileRoot.length?state.fileRoot:parent;loadFiles();});
     $("#file-refresh").addEventListener("click",loadFiles);
     $("#file-mkdir").addEventListener("click",makeFolder);
     await loadFiles();
   }
   async function loadFiles(){
     $("#file-results").innerHTML='<div class="empty">Loading directory…</div>';
-    try{const d=await api("/api/files?"+query({connection_id:active(),path:state.filePath}));state.filePath=d.path;$("#file-path").value=d.path;$("#file-current-path").textContent=d.path;
+    try{const d=await api("/api/files?"+query({connection_id:active(),path:state.filePath}));state.filePath=d.path;state.fileRoot=d.root;$("#file-path").value=d.path;$("#file-current-path").textContent=d.path;
       if(!d.items.length){$("#file-results").innerHTML=empty("Empty directory","There are no visible entries in this directory.");return;}
       $("#file-results").innerHTML='<div class="file-list">'+d.items.map(x=>'<div class="file-row"><span>'+(x.is_dir?"📁":"▤")+'</span><div class="file-name"><button data-open-file="'+esc(x.path)+'" data-dir="'+(x.is_dir?"1":"0")+'">'+esc(x.name)+'</button></div><span class="file-meta">'+(x.is_dir?"Directory":formatBytes(x.size))+'</span><div class="table-actions">'+(x.is_dir?'':'<button class="button button-xs" data-edit-file="'+esc(x.path)+'">Edit</button><button class="button button-xs button-danger" data-delete-file="'+esc(x.path)+'">Delete</button>')+'</div></div>').join("")+'</div>';
       $("#file-results").querySelectorAll("[data-open-file]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.dir==="1"){state.filePath=b.dataset.openFile;loadFiles();}else openEditor(b.dataset.openFile);}));
