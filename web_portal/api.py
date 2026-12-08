@@ -11,6 +11,9 @@ import re
 import shlex
 import sqlite3
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +62,10 @@ class DockerImageRequest(ConfirmRequest):
 class FileWriteRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     content: str = Field(max_length=2_000_000)
+
+
+class AIQuestionRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
 
 
 class FileUploadRequest(BaseModel):
@@ -693,9 +700,7 @@ def docker_networks(connection_id: str):
     return {"items": items}
 
 
-@router.get("/ops-mind/snapshot", dependencies=[Depends(_require_token)])
-def ops_mind_snapshot(connection_id: str):
-    """Collect read-only evidence; this endpoint does not claim an AI diagnosis."""
+def _collect_ops_evidence(connection_id: str) -> dict[str, Any]:
     _connection(connection_id)
     evidence = {}
     checks = {
@@ -712,7 +717,66 @@ def ops_mind_snapshot(connection_id: str):
             evidence[key] = {"status": "collected", "output": _run(connection_id, command, timeout=35)[:12000]}
         except HTTPException as exc:
             evidence[key] = {"status": "unavailable", "reason": str(exc.detail)[:500]}
-    return {"collected_at": time.time(), "mode": "read-only evidence collection", "evidence": evidence}
+    return evidence
+
+
+@router.get("/ops-mind/snapshot", dependencies=[Depends(_require_token)])
+def ops_mind_snapshot(connection_id: str):
+    """Collect read-only evidence without claiming an AI diagnosis."""
+    return {"collected_at": time.time(), "mode": "read-only evidence collection",
+            "evidence": _collect_ops_evidence(connection_id)}
+
+
+@router.post("/ops-mind/analyze", dependencies=[Depends(_require_token)])
+def ops_mind_analyze(connection_id: str, payload: AIQuestionRequest):
+    """Ask a configured OpenAI-compatible provider to analyze collected evidence."""
+    api_key = os.environ.get("KUBEDOCK_AI_API_KEY", "").strip()
+    model = os.environ.get("KUBEDOCK_AI_MODEL", "").strip()
+    endpoint = os.environ.get("KUBEDOCK_AI_BASE_URL", "https://api.openai.com/v1/chat/completions").strip()
+    if not api_key or not model:
+        raise HTTPException(503, "Configure KUBEDOCK_AI_API_KEY and KUBEDOCK_AI_MODEL on the web server")
+    parsed = urllib.parse.urlparse(endpoint)
+    if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise HTTPException(400, "AI endpoint must use HTTPS unless it is a loopback local model")
+    if not parsed.scheme or not parsed.netloc:
+        raise HTTPException(400, "KUBEDOCK_AI_BASE_URL must be an absolute URL")
+    if not endpoint.rstrip("/").endswith("/chat/completions"):
+        endpoint = endpoint.rstrip("/") + "/chat/completions"
+    evidence = _collect_ops_evidence(connection_id)
+    system_prompt = (
+        "You are KubeDock Ops Mind. Analyze only the supplied infrastructure evidence. "
+        "Separate observed facts from hypotheses, call out missing evidence, and prioritize "
+        "safe diagnostic next steps. Never claim to have executed commands or changed systems. "
+        "Do not request credentials or secrets. Do not recommend destructive remediation without "
+        "a human approval step."
+    )
+    body = json.dumps({
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "Question: " + payload.question + "\\nEvidence JSON:\\n" + json.dumps(evidence)},
+        ],
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint, data=body,
+        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            result = json.loads(response.read(1_000_000).decode("utf-8"))
+        answer = result["choices"][0]["message"]["content"]
+        if not isinstance(answer, str):
+            raise ValueError("Provider returned an invalid response")
+        return {"model": model, "answer": answer[:20000], "evidence": evidence,
+                "generated_at": time.time(), "mode": "AI analysis of read-only evidence"}
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(502, "AI provider request failed with HTTP " + str(exc.code)) from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise HTTPException(502, "Unable to reach the configured AI provider") from exc
+    except (KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(502, "AI provider returned an invalid response") from exc
 
 
 @router.get("/settings", dependencies=[Depends(_require_token)])
@@ -723,7 +787,7 @@ def settings():
         "token_configured": bool(_TOKEN),
         "ssh_host_key_policy": "strict system known_hosts verification",
         "remote_transport": "HTTPS required for non-loopback clients",
-        "ai_provider": "not configured in standalone web runtime",
+        "ai_provider": (os.environ.get("KUBEDOCK_AI_MODEL", "not configured") if os.environ.get("KUBEDOCK_AI_API_KEY") else "not configured"),
     }
 
 
