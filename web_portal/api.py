@@ -344,12 +344,9 @@ def _ensure_mutable_namespace(namespace: str) -> str:
 
 @router.get("/health")
 def health():
-    return {
-        "status": "ok", "application": "KubeDock Web",
-        "runtime": "standalone-ssh", "token_configured": (len(_TOKEN) >= 32) or bool(_USER_TOKENS),
-        "multi_user_access": bool(_USER_TOKENS),
-        "active_connections": len(runtime.list()),
-    }
+    # Keep the unauthenticated readiness endpoint free of infrastructure inventory
+    # and authentication-configuration details.
+    return {"status": "ok", "application": "KubeDock Web", "runtime": "standalone-ssh"}
 
 
 @router.get("/connections", dependencies=[Depends(_require_token)])
