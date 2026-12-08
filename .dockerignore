@@ -1,0 +1,4 @@
+# The standalone web image does not need the desktop application or repository history.
+*
+!web_portal/
+!web_portal/**
