@@ -70,6 +70,23 @@ class DockerImageRequest(ConfirmRequest):
     image: str = Field(min_length=1, max_length=256)
 
 
+class ProcessTerminateRequest(BaseModel):
+    pid: int = Field(gt=1)
+    confirm_pid: int
+
+
+class ServiceActionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    action: str
+    confirm_target: str
+
+
+class PowerActionRequest(BaseModel):
+    action: str
+    confirm_target: str
+    confirm_phrase: str
+
+
 class DockerExecRequest(ConfirmRequest):
     command: str = Field(min_length=1, max_length=16000)
 
@@ -293,6 +310,174 @@ def disconnect(connection_id: str):
     runtime.disconnect(connection_id)
     _audit(connection_id, "ssh", "disconnect", connection_id, "succeeded")
     return {"status": "disconnected"}
+
+
+def _remote_os_family(connection_id: str) -> str:
+    try:
+        result = runtime.execute(connection_id, "uname -s", timeout=8)
+        if result["exit_code"] == 0:
+            value = result["stdout"].strip().lower()
+            if "linux" in value:
+                return "linux"
+            if "darwin" in value:
+                return "macos"
+    except Exception:
+        pass
+    try:
+        result = runtime.execute(
+            connection_id,
+            'powershell -NoProfile -Command "$PSVersionTable.PSVersion.ToString()"',
+            timeout=8,
+        )
+        if result["exit_code"] == 0 and result["stdout"].strip():
+            return "windows"
+    except Exception:
+        pass
+    return "unknown"
+
+
+@router.get("/system/identity", dependencies=[Depends(_require_token)])
+def remote_system_identity(connection_id: str):
+    family = _remote_os_family(connection_id)
+    command = 'powershell -NoProfile -Command "hostname"' if family == "windows" else "hostname"
+    hostname = _run(connection_id, command, timeout=8).strip().splitlines()[0]
+    return {"hostname": hostname, "os": family, "target": "active SSH host"}
+
+
+@router.get("/system/{kind}", dependencies=[Depends(_require_token)])
+def remote_system_inspection(kind: str, connection_id: str):
+    family = _remote_os_family(connection_id)
+    commands = {
+        "linux": {
+            "processes": "ps -eo pid,ppid,user,%cpu,%mem,stat,comm --sort=-%cpu 2>&1 | head -51",
+            "disk": "df -h 2>&1 | head -51",
+            "ports": "ss -lntup 2>&1 | head -101",
+            "services": "systemctl --no-pager --type=service --state=running 2>&1 | head -101",
+            "metrics": "printf 'HOST='; hostname; printf '\\nUPTIME='; uptime; printf '\\nMEMORY='; free -h 2>&1; printf '\\nDISK='; df -h /",
+            "network": "ip -brief address 2>&1; ip route 2>&1; ss -s 2>&1",
+            "logs": "journalctl -n 200 --no-pager 2>&1 | head -201",
+            "packages": "if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W 2>&1 | head -101; elif command -v rpm >/dev/null 2>&1; then rpm -qa 2>&1 | head -101; fi",
+        },
+        "macos": {
+            "processes": "ps -Ao pid,ppid,user,%cpu,%mem,state,comm -r | head -51",
+            "disk": "df -h",
+            "ports": "lsof -nP -iTCP -sTCP:LISTEN 2>&1 | head -101",
+            "services": "launchctl list 2>&1 | head -101",
+            "metrics": "printf 'HOST='; hostname; printf '\\nUPTIME='; uptime; printf '\\nMEMORY='; vm_stat; printf '\\nDISK='; df -h /",
+            "network": "ifconfig 2>&1; netstat -rn 2>&1",
+            "logs": "log show --last 1h --style compact --info 2>&1 | head -201",
+            "packages": "brew list --versions 2>&1 | head -101",
+        },
+        "windows": {
+            "processes": 'powershell -NoProfile -Command "Get-Process | Sort-Object CPU -Descending | Select-Object -First 50 Id,ProcessName,CPU,WorkingSet64 | Format-Table -AutoSize"',
+            "disk": 'powershell -NoProfile -Command "Get-Volume | Select-Object DriveLetter,FileSystemLabel,FileSystem,Size,SizeRemaining | Format-Table -AutoSize"',
+            "ports": 'powershell -NoProfile -Command "Get-NetTCPConnection -State Listen | Select-Object -First 100 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize"',
+            "services": 'powershell -NoProfile -Command "Get-Service | Where-Object Status -eq Running | Select-Object -First 100 Name,DisplayName,Status | Format-Table -AutoSize"',
+            "metrics": 'powershell -NoProfile -Command "hostname; Get-CimInstance Win32_OperatingSystem | Select-Object Caption,LastBootUpTime,TotalVisibleMemorySize,FreePhysicalMemory; Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free"',
+            "network": 'powershell -NoProfile -Command "Get-NetIPConfiguration; Get-NetRoute | Select-Object -First 50"',
+            "logs": 'powershell -NoProfile -Command "Get-WinEvent -LogName System -MaxEvents 100 | Select-Object TimeCreated,Id,LevelDisplayName,ProviderName,Message | Format-List"',
+            "packages": 'powershell -NoProfile -Command "Get-Package | Select-Object -First 100 Name,Version,ProviderName | Format-Table -AutoSize"',
+        },
+    }
+    command = commands.get(family, {}).get(kind)
+    if not command:
+        raise HTTPException(404 if family in commands else 501, "Unsupported system inspection or remote OS")
+    try:
+        result = runtime.execute(connection_id, command, timeout=20)
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+    status = "succeeded" if result["exit_code"] == 0 else "failed"
+    _audit(connection_id, "system", kind, "active SSH host", status, None if status == "succeeded" else result["exit_code"])
+    if status == "failed" and not result["stdout"].strip():
+        raise HTTPException(502, result["stderr"].strip()[:1000] or "System inspection failed")
+    return {"target": "active SSH host", "os": family, "kind": kind,
+            "output": result["stdout"][:50000],
+            "warning": result["stderr"].strip()[:1000] if result["stderr"].strip() else None}
+
+
+@router.post("/system/process/terminate", dependencies=[Depends(_require_operator)])
+def remote_terminate_process(connection_id: str, payload: ProcessTerminateRequest):
+    if payload.pid != payload.confirm_pid or payload.pid <= 1:
+        raise HTTPException(409, "Confirm the exact process ID; PID 1 is protected")
+    family = _remote_os_family(connection_id)
+    command = (
+        f"powershell -NoProfile -Command \"Stop-Process -Id {payload.pid} -Force\""
+        if family == "windows" else f"kill -TERM {payload.pid}"
+    )
+    if family not in {"linux", "macos", "windows"}:
+        raise HTTPException(501, "Process termination is unsupported for this remote OS")
+    try:
+        result = runtime.execute(connection_id, command, timeout=15)
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "system", "terminate-process", f"pid/{payload.pid}", status, None if status == "succeeded" else result["exit_code"])
+        if status == "failed":
+            raise HTTPException(502, result["stderr"].strip()[:1000] or "Process termination failed")
+        return {"ok": True, "pid": payload.pid, "output": result["stdout"].strip()}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+
+
+@router.post("/system/service", dependencies=[Depends(_require_operator)])
+def remote_service_action(connection_id: str, payload: ServiceActionRequest):
+    name, action = payload.name.strip(), payload.action.strip().lower()
+    if action not in {"start", "stop", "restart"} or not re.fullmatch(r"[A-Za-z0-9_.@:-]{1,128}", name):
+        raise HTTPException(400, "Invalid service name or action")
+    target = f"{action} service/{name}"
+    if payload.confirm_target != target:
+        raise HTTPException(409, "Confirm the exact service action and name")
+    family = _remote_os_family(connection_id)
+    if family == "linux":
+        command = f"systemctl {action} {shlex.quote(name)}"
+    elif family == "windows":
+        verb = {"start": "Start-Service", "stop": "Stop-Service", "restart": "Restart-Service"}[action]
+        command = f"powershell -NoProfile -Command \"{verb} -Name '{name}' -ErrorAction Stop\""
+    else:
+        raise HTTPException(501, "Service actions are supported only on Linux and Windows")
+    try:
+        result = runtime.execute(connection_id, command, timeout=30)
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "system", "service-" + action, name, status, None if status == "succeeded" else result["exit_code"])
+        if status == "failed":
+            raise HTTPException(502, result["stderr"].strip()[:1000] or "Service action failed")
+        return {"ok": True, "action": action, "service": name, "output": result["stdout"].strip()}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+
+
+@router.post("/system/power", dependencies=[Depends(_require_admin)])
+def remote_power_action(connection_id: str, payload: PowerActionRequest):
+    action = payload.action.strip().lower()
+    if action not in {"reboot", "shutdown"}:
+        raise HTTPException(400, "Action must be reboot or shutdown")
+    family = _remote_os_family(connection_id)
+    hostname_command = 'powershell -NoProfile -Command "hostname"' if family == "windows" else "hostname"
+    hostname = _run(connection_id, hostname_command, timeout=8).strip().splitlines()[0]
+    expected = f"{action.upper()} {hostname}"
+    if payload.confirm_target != hostname or payload.confirm_phrase != expected:
+        raise HTTPException(409, f"Confirm target hostname and type exactly: {expected}")
+    if family == "windows":
+        command = "shutdown /r /t 60 /c \"Requested through KubeDock Web\"" if action == "reboot" else "shutdown /s /t 60 /c \"Requested through KubeDock Web\""
+    elif family in {"linux", "macos"}:
+        command = "shutdown -r +1" if action == "reboot" else "shutdown -h +1"
+    else:
+        raise HTTPException(501, "Power management is unsupported for this remote OS")
+    try:
+        result = runtime.execute(connection_id, command, timeout=15)
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "system", "power-" + action, hostname, status, None if status == "succeeded" else result["exit_code"])
+        if status == "failed":
+            raise HTTPException(502, result["stderr"].strip()[:1000] or "Power action failed")
+        return {"ok": True, "action": action, "hostname": hostname, "output": result["stdout"].strip(), "scheduled_delay_seconds": 60}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
 
 
 @router.get("/overview", dependencies=[Depends(_require_token)])
