@@ -11,11 +11,11 @@ RUN useradd --create-home --shell /usr/sbin/nologin kubedock \
     && install -d -m 0750 -o kubedock -g kubedock /home/kubedock/.kubedock
 
 WORKDIR /app
-COPY web_portal/requirements.txt /app/web_portal/requirements.txt
+COPY requirements.txt /app/requirements.txt
 RUN python -m pip install --no-cache-dir --disable-pip-version-check \
-    -r /app/web_portal/requirements.txt
+    -r /app/requirements.txt
 
-COPY web_portal /app/web_portal
+COPY . /app/web_portal
 RUN chown -R kubedock:kubedock /app
 
 USER kubedock
