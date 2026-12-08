@@ -221,15 +221,24 @@ def kube_contexts(connection_id: str):
     return {"contexts": [line.strip() for line in output.splitlines() if line.strip()]}
 
 
+def _kube_prefix(connection_id: str, context: str | None) -> str:
+    if not context:
+        return ""
+    contexts = _run(connection_id, "kubectl config get-contexts -o name", timeout=20).splitlines()
+    if context not in [item.strip() for item in contexts]:
+        raise HTTPException(400, "Unknown Kubernetes context")
+    return "--context " + shlex.quote(context) + " "
+
+
 @router.get("/kubernetes/{resource}", dependencies=[Depends(_require_token)])
-def kubernetes_resources(connection_id: str, resource: str, namespace: str | None = None):
+def kubernetes_resources(connection_id: str, resource: str, namespace: str | None = None, context: str | None = None):
     allowed = {"pods", "deployments", "services", "nodes", "namespaces", "events", "ingresses", "statefulsets", "daemonsets"}
     if resource not in allowed:
         raise HTTPException(404, "Unsupported Kubernetes resource")
     args = ["get", resource, "-o", "json"]
     if resource not in {"nodes", "namespaces"}:
         args.extend(["-A"] if not namespace else ["-n", _resource_name(namespace)])
-    output = _run(connection_id, "kubectl " + " ".join(shlex.quote(x) for x in args), timeout=45)
+    output = _run(connection_id, "kubectl " + _kube_prefix(connection_id, context) + " ".join(shlex.quote(x) for x in args), timeout=45)
     try:
         payload = json.loads(output)
     except json.JSONDecodeError as exc:
@@ -238,13 +247,13 @@ def kubernetes_resources(connection_id: str, resource: str, namespace: str | Non
 
 
 @router.post("/kubernetes/deployments/{name}/scale", dependencies=[Depends(_require_token)])
-def scale_deployment(name: str, connection_id: str, payload: ScaleRequest):
+def scale_deployment(name: str, connection_id: str, payload: ScaleRequest, context: str | None = None):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
     name = _resource_name(name)
     namespace = _ensure_mutable_namespace(payload.namespace)
     command = (
-        f"kubectl -n {shlex.quote(namespace)} scale deployment "
+        f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} scale deployment "
         f"{shlex.quote(name)} --replicas={payload.replicas}"
     )
     try:
@@ -257,12 +266,12 @@ def scale_deployment(name: str, connection_id: str, payload: ScaleRequest):
 
 
 @router.post("/kubernetes/pods/{name}/delete", dependencies=[Depends(_require_token)])
-def delete_pod(name: str, connection_id: str, namespace: str = "default", payload: ConfirmRequest = ConfirmRequest()):
+def delete_pod(name: str, connection_id: str, namespace: str = "default", payload: ConfirmRequest = ConfirmRequest(), context: str | None = None):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
     name, namespace = _resource_name(name), _ensure_mutable_namespace(namespace)
     try:
-        output = _run(connection_id, f"kubectl -n {shlex.quote(namespace)} delete pod {shlex.quote(name)} --wait=false", timeout=60)
+        output = _run(connection_id, f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} delete pod {shlex.quote(name)} --wait=false", timeout=60)
         _audit(connection_id, "kubernetes", "delete-pod", f"{namespace}/{name}", "succeeded")
         return {"result": output.strip()}
     except HTTPException as exc:
@@ -469,12 +478,12 @@ def operations(limit: int = 100):
 
 
 @router.get("/kubernetes/pods/{name}/logs", dependencies=[Depends(_require_token)])
-def pod_logs(name: str, connection_id: str, namespace: str = "default", tail: int = 200):
+def pod_logs(name: str, connection_id: str, namespace: str = "default", tail: int = 200, context: str | None = None):
     name, namespace = _resource_name(name), _resource_name(namespace)
     tail = max(1, min(int(tail), 2000))
     output = _run(
         connection_id,
-        f"kubectl -n {shlex.quote(namespace)} logs {shlex.quote(name)} --all-containers=true --tail={tail}",
+        f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} logs {shlex.quote(name)} --all-containers=true --tail={tail}",
         timeout=45,
     )
     return {"name": name, "namespace": namespace, "logs": output}
