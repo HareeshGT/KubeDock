@@ -255,7 +255,7 @@ def docker_images(connection_id: str):
 
 
 @router.post("/docker/containers/{container_id}/{action}", dependencies=[Depends(_require_token)])
-def docker_action(container_id: str, action: str, payload: ConfirmRequest):
+def docker_action(container_id: str, action: str, connection_id: str, payload: ConfirmRequest):
     if action not in {"start", "stop", "restart", "remove"}:
         raise HTTPException(404, "Unsupported Docker action")
     if not payload.confirm:
@@ -264,10 +264,12 @@ def docker_action(container_id: str, action: str, payload: ConfirmRequest):
         raise HTTPException(400, "Invalid container identifier")
     subcommand = "rm -f" if action == "remove" else action
     try:
-        output = _run(connection_id="", command="")  # replaced below
-    except Exception:
-        pass
-    raise HTTPException(400, "connection_id is required")
+        output = _run(connection_id, f"docker {subcommand} {shlex.quote(container_id)}", timeout=90)
+        _audit(connection_id, "docker", action, container_id, "succeeded")
+        return {"result": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "docker", action, container_id, "failed", exc.status_code)
+        raise
 
 
 @router.get("/files", dependencies=[Depends(_require_token)])
