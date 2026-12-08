@@ -11,6 +11,7 @@ import posixpath
 import re
 import shlex
 import sqlite3
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -66,6 +67,24 @@ class ScaleRequest(ConfirmRequest):
 
 class DockerImageRequest(ConfirmRequest):
     image: str = Field(min_length=1, max_length=256)
+
+
+class DockerExecRequest(ConfirmRequest):
+    command: str = Field(min_length=1, max_length=16000)
+
+
+class DockerBuildRequest(ConfirmRequest):
+    image: str = Field(min_length=1, max_length=256)
+    context_path: str = Field(min_length=1, max_length=4096)
+
+
+class KubernetesApplyRequest(ConfirmRequest):
+    manifest: dict[str, Any]
+
+
+class KubernetesExecRequest(ConfirmRequest):
+    namespace: str = Field(default="default", min_length=1, max_length=63)
+    command: str = Field(min_length=1, max_length=16000)
 
 
 class FileWriteRequest(BaseModel):
@@ -394,6 +413,61 @@ def docker_containers(connection_id: str, all: bool = True):
         except json.JSONDecodeError:
             continue
     return {"items": items}
+
+
+@router.get("/docker/stats", dependencies=[Depends(_require_token)])
+def docker_stats(connection_id: str):
+    output = _run(connection_id, "docker stats --no-stream --format '{{json .}}'", timeout=45)
+    items = []
+    for line in output.splitlines():
+        try:
+            items.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return {"items": items}
+
+
+@router.post("/docker/containers/{container_id}/exec", dependencies=[Depends(_require_operator)])
+def docker_exec(container_id: str, connection_id: str, payload: DockerExecRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    if not _ID_RE.fullmatch(container_id or ""):
+        raise HTTPException(400, "Invalid container identifier")
+    command = f"docker exec {shlex.quote(container_id)} sh -lc {shlex.quote(payload.command)}"
+    try:
+        result = runtime.execute(connection_id, command, timeout=120)
+        _audit(connection_id, "docker", "exec", container_id, "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
+        return result
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+
+
+@router.post("/docker/build", dependencies=[Depends(_require_operator)])
+def docker_build(connection_id: str, payload: DockerBuildRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    image = payload.image.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}", image):
+        raise HTTPException(400, "Invalid Docker image reference")
+    connection, sftp = _sftp(connection_id)
+    try:
+        context = _safe_sftp_path(sftp, payload.context_path, _remote_root(connection_id, sftp))
+        info = sftp.stat(context)
+        if not stat.S_ISDIR(info.st_mode):
+            raise HTTPException(400, "Docker build context must be a remote directory")
+    finally:
+        sftp.close()
+    command = f"docker build -t {shlex.quote(image)} {shlex.quote(context)}"
+    try:
+        result = runtime.execute(connection_id, command, timeout=120)
+        _audit(connection_id, "docker", "build", image + " from " + context, "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
+        return result
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
 
 
 @router.get("/docker/images", dependencies=[Depends(_require_token)])
@@ -747,6 +821,63 @@ def delete_deployment(name: str, connection_id: str, payload: ConfirmRequest,
     except HTTPException as exc:
         _audit(connection_id, "kubernetes", "delete-deployment", f"{namespace}/{name}", "failed", exc.status_code)
         raise
+
+
+@router.post("/kubernetes/apply", dependencies=[Depends(_require_operator)])
+def kubernetes_apply(connection_id: str, payload: KubernetesApplyRequest, context: str | None = None):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    manifest = payload.manifest
+    kind = str(manifest.get("kind", ""))
+    api_version = str(manifest.get("apiVersion", ""))
+    metadata = manifest.get("metadata") or {}
+    name = str(metadata.get("name", ""))
+    namespace = str(metadata.get("namespace", "default"))
+    allowed_kinds = {
+        "Pod", "Deployment", "StatefulSet", "DaemonSet", "Service", "Ingress",
+        "ConfigMap", "Secret", "Job", "CronJob", "ServiceAccount", "Role",
+        "RoleBinding", "PersistentVolumeClaim", "NetworkPolicy",
+        "HorizontalPodAutoscaler", "PodDisruptionBudget",
+    }
+    if not api_version or kind not in allowed_kinds or not _NAME_RE.fullmatch(name):
+        raise HTTPException(400, "Only supported namespaced Kubernetes manifests with valid metadata are accepted")
+    namespace = _ensure_mutable_namespace(namespace)
+    manifest["metadata"]["namespace"] = namespace
+    encoded = json.dumps(manifest).encode("utf-8")
+    if len(encoded) > 1_000_000:
+        raise HTTPException(413, "Kubernetes manifest is limited to 1 MB")
+    command = "kubectl " + _kube_prefix(connection_id, context) + "apply -f -"
+    try:
+        result = runtime.execute(connection_id, command, timeout=120, input_data=encoded)
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "kubernetes", "apply", f"{namespace}/{kind}/{name}", status, None if status == "succeeded" else result["exit_code"])
+        if result["exit_code"] != 0:
+            raise HTTPException(502, result["stderr"].strip() or result["stdout"].strip() or "kubectl apply failed")
+        return {"result": result["stdout"].strip(), "kind": kind, "name": name, "namespace": namespace}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+
+
+@router.post("/kubernetes/pods/{name}/exec", dependencies=[Depends(_require_operator)])
+def kubernetes_exec(name: str, connection_id: str, payload: KubernetesExecRequest,
+                    context: str | None = None):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    name, namespace = _resource_name(name), _ensure_mutable_namespace(payload.namespace)
+    command = (
+        f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} "
+        f"exec {shlex.quote(name)} -- sh -lc {shlex.quote(payload.command)}"
+    )
+    try:
+        result = runtime.execute(connection_id, command, timeout=120)
+        _audit(connection_id, "kubernetes", "exec", f"{namespace}/{name}", "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
+        return result
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
 
 
 @router.get("/docker/containers/{container_id}/inspect", dependencies=[Depends(_require_token)])
