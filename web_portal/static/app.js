@@ -167,11 +167,10 @@
     try{await api("/api/kubernetes/contexts/delete?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,context_name,confirm_target:context_name}});state.kubeContext="";toast("Context deleted.");await loadKube();}catch(e){toast(e.message,true);}
   }
   async function applyKubeManifest(){
-    const raw=prompt("Paste a Kubernetes JSON manifest (namespaced resources only):");
-    if(!raw)return;let manifest;
-    try{manifest=JSON.parse(raw);}catch(e){toast("Manifest must be valid JSON.",true);return;}
-    if(!confirm("Apply "+(manifest.kind||"resource")+" "+(manifest.metadata?.name||"") +" to the selected cluster?"))return;
-    try{const d=await api("/api/kubernetes/apply?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,manifest}});toast("Kubernetes manifest applied.");showCommandResult("kubectl apply", {exit_code:0,stdout:d.result});await loadKube();}catch(e){toast(e.message,true);}
+    const raw=prompt("Paste one or more namespaced Kubernetes YAML or JSON documents:");
+    if(!raw)return;
+    if(!confirm("Validate and apply these namespaced Kubernetes resources to the selected cluster?"))return;
+    try{const d=await api("/api/kubernetes/apply-yaml?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,manifest_yaml:raw}});toast("Kubernetes manifest applied: "+d.resources.length+" resource(s).");showCommandResult("kubectl apply",{exit_code:0,stdout:d.output||d.resources.join("\n")});await loadKube();}catch(e){toast(e.message,true);}
   }
   async function execPod(name,namespace){
     const command=prompt("Command to run inside pod "+name+":","sh");if(!command)return;
