@@ -120,6 +120,18 @@ class KubernetesApplyRequest(ConfirmRequest):
     manifest: dict[str, Any]
 
 
+class KubernetesContextRequest(ConfirmRequest):
+    context_name: str = Field(min_length=1, max_length=128)
+    cluster: str = Field(min_length=1, max_length=128)
+    user: str = Field(min_length=1, max_length=128)
+    namespace: str = Field(default="default", min_length=1, max_length=63)
+
+
+class KubernetesContextDeleteRequest(ConfirmRequest):
+    context_name: str = Field(min_length=1, max_length=128)
+    confirm_target: str = Field(min_length=1, max_length=128)
+
+
 class KubernetesExecRequest(ConfirmRequest):
     namespace: str = Field(default="default", min_length=1, max_length=63)
     command: str = Field(min_length=1, max_length=16000)
@@ -563,6 +575,62 @@ def _kube_prefix(connection_id: str, context: str | None) -> str:
     if context not in [item.strip() for item in contexts]:
         raise HTTPException(400, "Unknown Kubernetes context")
     return "--context " + shlex.quote(context) + " "
+
+
+@router.get("/kubernetes/contexts/{name}", dependencies=[Depends(_require_token)])
+def inspect_kubernetes_context(name: str, connection_id: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", name):
+        raise HTTPException(400, "Invalid Kubernetes context name")
+    output = _run(connection_id, f"kubectl config view --minify --context {shlex.quote(name)} -o json", timeout=20)
+    try:
+        config = json.loads(output)
+        context = (config.get("contexts") or [{}])[0].get("context") or {}
+        return {"name": name, "cluster": context.get("cluster"), "user": context.get("user"),
+                "namespace": context.get("namespace", "default")}
+    except (json.JSONDecodeError, IndexError, AttributeError) as exc:
+        raise HTTPException(502, "Unable to parse Kubernetes context configuration") from exc
+
+
+@router.post("/kubernetes/contexts/register", dependencies=[Depends(_require_admin)])
+def register_kubernetes_context(connection_id: str, payload: KubernetesContextRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    for value in (payload.context_name, payload.cluster, payload.user):
+        if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", value):
+            raise HTTPException(400, "Invalid context, cluster or user identifier")
+    namespace = _ensure_mutable_namespace(payload.namespace)
+    command = (
+        "kubectl config set-context " + shlex.quote(payload.context_name)
+        + " --cluster " + shlex.quote(payload.cluster)
+        + " --user " + shlex.quote(payload.user)
+        + " --namespace " + shlex.quote(namespace)
+    )
+    try:
+        output = _run(connection_id, command, timeout=20)
+        _audit(connection_id, "kubernetes", "register-context", payload.context_name, "succeeded")
+        return {"ok": True, "context": payload.context_name, "output": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "register-context", payload.context_name, "failed", exc.status_code)
+        raise
+
+
+@router.post("/kubernetes/contexts/delete", dependencies=[Depends(_require_admin)])
+def delete_kubernetes_context(connection_id: str, payload: KubernetesContextDeleteRequest):
+    if not payload.confirm or payload.confirm_target != payload.context_name:
+        raise HTTPException(409, "Confirm the exact Kubernetes context name")
+    name = payload.context_name
+    if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", name):
+        raise HTTPException(400, "Invalid Kubernetes context name")
+    current = _run(connection_id, "kubectl config current-context", timeout=15).strip()
+    if current == name:
+        raise HTTPException(409, "Switch to another context before deleting the current context")
+    try:
+        output = _run(connection_id, f"kubectl config delete-context {shlex.quote(name)}", timeout=20)
+        _audit(connection_id, "kubernetes", "delete-context", name, "succeeded")
+        return {"ok": True, "context": name, "output": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "delete-context", name, "failed", exc.status_code)
+        raise
 
 
 @router.get("/kubernetes/{resource}", dependencies=[Depends(_require_token)])
