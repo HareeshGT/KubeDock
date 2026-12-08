@@ -1,0 +1,430 @@
+"""Authenticated REST API for the standalone KubeDock web application."""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+import shlex
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .runtime import (
+    NotConnected, RuntimeErrorBase, SSHRuntime, UnsafeOperation,
+    json_command, safe_remote_path,
+)
+
+router = APIRouter(prefix="/api")
+runtime = SSHRuntime()
+_TOKEN = os.environ.get("KUBEDOCK_WEB_TOKEN", "")
+_AUDIT_DB = Path(os.environ.get(
+    "KUBEDOCK_WEB_AUDIT_DB",
+    str(Path.home() / ".kubedock" / "web_portal_audit.sqlite3"),
+))
+_FILE_ROOT = os.environ.get("KUBEDOCK_REMOTE_FILE_ROOT", "").strip()
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$")
+_ID_RE = re.compile(r"^[A-Fa-f0-9][A-Fa-f0-9_.:-]{0,127}$")
+
+
+class ConnectRequest(BaseModel):
+    host: str = Field(min_length=1, max_length=253)
+    port: int = Field(default=22, ge=1, le=65535)
+    username: str = Field(min_length=1, max_length=128)
+    password: str | None = Field(default=None, max_length=4096)
+    private_key: str | None = Field(default=None, max_length=32768)
+    passphrase: str | None = Field(default=None, max_length=4096)
+
+
+class ConfirmRequest(BaseModel):
+    confirm: bool = False
+
+
+class ScaleRequest(ConfirmRequest):
+    namespace: str = Field(default="default", min_length=1, max_length=63)
+    replicas: int = Field(ge=0, le=1000)
+
+
+class FileWriteRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    content: str = Field(max_length=2_000_000)
+
+
+class FilePathRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class RenameRequest(BaseModel):
+    source: str = Field(min_length=1, max_length=4096)
+    destination: str = Field(min_length=1, max_length=4096)
+
+
+def _require_token(authorization: str | None = Header(default=None)) -> None:
+    if not _TOKEN:
+        raise HTTPException(503, "Set KUBEDOCK_WEB_TOKEN before using the web API")
+    scheme, _, supplied = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, _TOKEN):
+        raise HTTPException(401, "A valid KubeDock access token is required")
+
+
+def _audit(connection_id: str, category: str, action: str, target: str,
+           status: str, error_code: int | None = None) -> None:
+    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(_AUDIT_DB, timeout=5) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS operations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            connection_id TEXT NOT NULL, category TEXT NOT NULL,
+            action TEXT NOT NULL, target TEXT NOT NULL,
+            status TEXT NOT NULL, error_code INTEGER
+        )""")
+        db.execute("""INSERT INTO operations
+            (connection_id, category, action, target, status, error_code)
+            VALUES (?, ?, ?, ?, ?, ?)""",
+            (connection_id[:64], category[:48], action[:64], target[:512],
+             status, error_code))
+        db.execute("DELETE FROM operations WHERE id NOT IN "
+                   "(SELECT id FROM operations ORDER BY id DESC LIMIT 5000)")
+        db.commit()
+
+
+def _connection(connection_id: str):
+    try:
+        return runtime.get(connection_id)
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+def _run(connection_id: str, command: str, timeout: int = 30) -> str:
+    _connection(connection_id)
+    try:
+        result = runtime.execute(connection_id, command, timeout=timeout)
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if result["exit_code"] != 0:
+        raise HTTPException(502, result["stderr"].strip() or result["stdout"].strip() or "Remote command failed")
+    return result["stdout"]
+
+
+def _resource_name(value: str) -> str:
+    if not _NAME_RE.fullmatch(value or ""):
+        raise HTTPException(400, "Invalid resource name")
+    return value
+
+
+def _remote_root(connection_id: str, sftp) -> str:
+    if _FILE_ROOT:
+        return sftp.normalize(_FILE_ROOT)
+    return sftp.normalize(".")
+
+
+@router.get("/health")
+def health():
+    return {
+        "status": "ok", "application": "KubeDock Web",
+        "runtime": "standalone-ssh", "token_configured": bool(_TOKEN),
+        "active_connections": len(runtime.list()),
+    }
+
+
+@router.get("/connections", dependencies=[Depends(_require_token)])
+def connections():
+    return runtime.list()
+
+
+@router.post("/connections", dependencies=[Depends(_require_token)])
+def connect(payload: ConnectRequest):
+    try:
+        result = runtime.connect(**payload.model_dump(exclude_none=True))
+        _audit(result["id"], "ssh", "connect", f'{result["username"]}@{result["host"]}:{result["port"]}', "succeeded")
+        return result
+    except Exception as exc:
+        raise HTTPException(400, str(exc)[:500]) from exc
+
+
+@router.delete("/connections/{connection_id}", dependencies=[Depends(_require_token)])
+def disconnect(connection_id: str):
+    _connection(connection_id)
+    runtime.disconnect(connection_id)
+    _audit(connection_id, "ssh", "disconnect", connection_id, "succeeded")
+    return {"status": "disconnected"}
+
+
+@router.get("/connections/{connection_id}/system", dependencies=[Depends(_require_token)])
+def system_info(connection_id: str):
+    _connection(connection_id)
+    commands = {
+        "hostname": "hostname",
+        "platform": "uname -srmo",
+        "uptime": "uptime",
+        "cpu": "nproc",
+        "memory": "free -b",
+        "disk": "df -P -B1",
+    }
+    result = {}
+    for key, command in commands.items():
+        try:
+            result[key] = _run(connection_id, command, timeout=15).strip()
+        except HTTPException as exc:
+            result[key] = f"Unavailable: {exc.detail}"
+    return result
+
+
+@router.get("/kubernetes/contexts", dependencies=[Depends(_require_token)])
+def kube_contexts(connection_id: str):
+    output = _run(connection_id, "kubectl config get-contexts -o name", timeout=20)
+    return {"contexts": [line.strip() for line in output.splitlines() if line.strip()]}
+
+
+@router.get("/kubernetes/{resource}", dependencies=[Depends(_require_token)])
+def kubernetes_resources(connection_id: str, resource: str, namespace: str | None = None):
+    allowed = {"pods", "deployments", "services", "nodes", "namespaces", "events", "ingresses", "statefulsets", "daemonsets"}
+    if resource not in allowed:
+        raise HTTPException(404, "Unsupported Kubernetes resource")
+    args = ["get", resource, "-o", "json"]
+    if resource not in {"nodes", "namespaces"}:
+        args.extend(["-A"] if not namespace else ["-n", _resource_name(namespace)])
+    output = _run(connection_id, "kubectl " + " ".join(shlex.quote(x) for x in args), timeout=45)
+    try:
+        payload = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(502, "kubectl returned invalid JSON") from exc
+    return {"items": payload.get("items", []), "kind": payload.get("kind", resource)}
+
+
+@router.post("/kubernetes/deployments/{name}/scale", dependencies=[Depends(_require_token)])
+def scale_deployment(name: str, connection_id: str, payload: ScaleRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    name = _resource_name(name)
+    namespace = _resource_name(payload.namespace)
+    command = (
+        f"kubectl -n {shlex.quote(namespace)} scale deployment "
+        f"{shlex.quote(name)} --replicas={payload.replicas}"
+    )
+    try:
+        output = _run(connection_id, command, timeout=60)
+        _audit(connection_id, "kubernetes", "scale", f"{namespace}/{name} replicas={payload.replicas}", "succeeded")
+        return {"result": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "scale", f"{namespace}/{name}", "failed", exc.status_code)
+        raise
+
+
+@router.post("/kubernetes/pods/{name}/delete", dependencies=[Depends(_require_token)])
+def delete_pod(name: str, connection_id: str, namespace: str = "default", payload: ConfirmRequest = ConfirmRequest()):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    name, namespace = _resource_name(name), _resource_name(namespace)
+    try:
+        output = _run(connection_id, f"kubectl -n {shlex.quote(namespace)} delete pod {shlex.quote(name)} --wait=false", timeout=60)
+        _audit(connection_id, "kubernetes", "delete-pod", f"{namespace}/{name}", "succeeded")
+        return {"result": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "delete-pod", f"{namespace}/{name}", "failed", exc.status_code)
+        raise
+
+
+@router.get("/docker/containers", dependencies=[Depends(_require_token)])
+def docker_containers(connection_id: str, all: bool = True):
+    flag = "-a" if all else ""
+    output = _run(connection_id, f"docker ps {flag} --format '{{{{json .}}}}'", timeout=30)
+    items = []
+    for line in output.splitlines():
+        try:
+            items.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return {"items": items}
+
+
+@router.get("/docker/images", dependencies=[Depends(_require_token)])
+def docker_images(connection_id: str):
+    output = _run(connection_id, "docker images --format '{{json .}}'", timeout=30)
+    items = []
+    for line in output.splitlines():
+        try:
+            items.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return {"items": items}
+
+
+@router.post("/docker/containers/{container_id}/{action}", dependencies=[Depends(_require_token)])
+def docker_action(container_id: str, action: str, payload: ConfirmRequest):
+    if action not in {"start", "stop", "restart", "remove"}:
+        raise HTTPException(404, "Unsupported Docker action")
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    if not _ID_RE.fullmatch(container_id or ""):
+        raise HTTPException(400, "Invalid container identifier")
+    subcommand = "rm -f" if action == "remove" else action
+    try:
+        output = _run(connection_id="", command="")  # replaced below
+    except Exception:
+        pass
+    raise HTTPException(400, "connection_id is required")
+
+
+@router.get("/files", dependencies=[Depends(_require_token)])
+def list_files(connection_id: str, path: str = ""):
+    _connection(connection_id)
+    try:
+        connection, sftp = runtime.sftp(connection_id)
+        try:
+            root = _remote_root(connection_id, sftp)
+            target = safe_remote_path(path, root)
+            entries = []
+            for item in sftp.listdir_attr(target):
+                entries.append({
+                    "name": item.filename, "path": posix_path(target, item.filename),
+                    "is_dir": bool(item.st_mode & 0o040000),
+                    "size": int(item.st_size), "modified": int(item.st_mtime),
+                })
+            return {"root": root, "path": target, "items": sorted(entries, key=lambda x: (not x["is_dir"], x["name"].lower()))}
+        finally:
+            sftp.close()
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+def posix_path(parent: str, child: str) -> str:
+    import posixpath
+    return posixpath.join(parent, child)
+
+
+@router.get("/files/read", dependencies=[Depends(_require_token)])
+def read_file(connection_id: str, path: str):
+    _connection(connection_id)
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        target = safe_remote_path(path, _remote_root(connection_id, sftp))
+        info = sftp.stat(target)
+        if info.st_size > 2_000_000:
+            raise HTTPException(413, "File is larger than the 2 MB editor limit")
+        with sftp.open(target, "rb") as handle:
+            data = handle.read(2_000_001)
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(415, "Only UTF-8 text files can be edited in the browser") from exc
+        return {"path": target, "content": content, "size": len(data)}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.post("/files/write", dependencies=[Depends(_require_token)])
+def write_file(connection_id: str, payload: FileWriteRequest):
+    _connection(connection_id)
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
+        with sftp.open(target, "w") as handle:
+            handle.write(payload.content)
+        _audit(connection_id, "files", "write", target, "succeeded")
+        return {"path": target, "written_bytes": len(payload.content.encode("utf-8"))}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        _audit(connection_id, "files", "write", payload.path, "failed", 500)
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.post("/files/mkdir", dependencies=[Depends(_require_token)])
+def make_directory(connection_id: str, payload: FilePathRequest):
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
+        sftp.mkdir(target)
+        _audit(connection_id, "files", "mkdir", target, "succeeded")
+        return {"path": target}
+    except (UnsafeOperation, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.post("/files/delete", dependencies=[Depends(_require_token)])
+def delete_file(connection_id: str, payload: FilePathRequest, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
+        info = sftp.stat(target)
+        if info.st_mode & 0o040000:
+            raise HTTPException(400, "Directory deletion is disabled in the web file manager")
+        sftp.remove(target)
+        _audit(connection_id, "files", "delete", target, "succeeded")
+        return {"deleted": target}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.post("/files/rename", dependencies=[Depends(_require_token)])
+def rename_file(connection_id: str, payload: RenameRequest, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    connection, sftp = runtime.sftp(connection_id)
+    try:
+        root = _remote_root(connection_id, sftp)
+        source = safe_remote_path(payload.source, root)
+        destination = safe_remote_path(payload.destination, root)
+        sftp.rename(source, destination)
+        _audit(connection_id, "files", "rename", f"{source} -> {destination}", "succeeded")
+        return {"source": source, "destination": destination}
+    except UnsafeOperation as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        sftp.close()
+
+
+@router.post("/terminal/execute", dependencies=[Depends(_require_token)])
+def terminal_execute(connection_id: str, command: str, confirm: bool = False):
+    if os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() not in {"1", "true", "yes"}:
+        raise HTTPException(403, "Remote shell is disabled. Set KUBEDOCK_WEB_ALLOW_SHELL=1 to enable it.")
+    if not confirm:
+        raise HTTPException(400, "Explicit confirmation is required before running a shell command")
+    try:
+        result = runtime.execute(connection_id, command, timeout=60)
+        _audit(connection_id, "terminal", "execute", command[:512], "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
+        return result
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/operations", dependencies=[Depends(_require_token)])
+def operations(limit: int = 100):
+    bounded = max(1, min(int(limit), 500))
+    if not _AUDIT_DB.exists():
+        return {"items": []}
+    with sqlite3.connect(_AUDIT_DB) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            "SELECT id,timestamp,connection_id,category,action,target,status,error_code "
+            "FROM operations ORDER BY id DESC LIMIT ?", (bounded,)
+        ).fetchall()
+    return {"items": [dict(row) for row in rows]}
+
+
+@router.on_event("shutdown")
+def shutdown_runtime():
+    runtime.close()
