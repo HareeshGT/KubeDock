@@ -49,6 +49,9 @@ class WebPortalBoundaryTests(unittest.TestCase):
         self.assertIn("/api/health", paths)
         self.assertIn("/api/connections", paths)
         self.assertIn("/api/kubernetes/{resource}", paths)
+        self.assertIn("/api/kubernetes/apply", paths)
+        self.assertIn("/api/docker/build", paths)
+        self.assertIn("/api/terminal/execute", paths)
 
     def test_system_namespaces_are_protected_from_mutations(self):
         for namespace in ("kube-system", "kube-public", "kube-node-lease", "openshift-apps"):
