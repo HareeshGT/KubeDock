@@ -1421,6 +1421,8 @@ def kubernetes_apply_yaml(connection_id: str, payload: KubernetesApplyYamlReques
         documents = list(yaml.safe_load_all(payload.manifest_yaml))
     except yaml.YAMLError as exc:
         raise HTTPException(400, "Invalid Kubernetes YAML manifest") from exc
+    if len(payload.manifest_yaml.encode("utf-8")) > 1_000_000:
+        raise HTTPException(413, "Kubernetes manifest is limited to 1 MB")
     if not documents or len(documents) > 50:
         raise HTTPException(400, "A manifest must contain between 1 and 50 resources")
     allowed_kinds = {
