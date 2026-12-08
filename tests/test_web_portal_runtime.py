@@ -108,7 +108,7 @@ class WebAPIRoleTests(unittest.TestCase):
         token = "v" * 48
         users = {"read-only": {"token": token, "role": "viewer"}}
         with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
-            with TestClient(app) as client:
+            with TestClient(app, base_url="https://testserver") as client:
                 headers = {"Authorization": "Bearer " + token}
                 settings = client.get("/api/settings", headers=headers)
                 self.assertEqual(settings.status_code, 200)
