@@ -1,6 +1,7 @@
 # Standalone web runtime dependencies.
 # Direct package licenses:
 #   FastAPI: MIT
+#   Pydantic: MIT
 #   Uvicorn: BSD-3-Clause
 #   Paramiko: LGPL-2.1
 # Paramiko is already used by the desktop application; it is required here
