@@ -93,8 +93,8 @@ class RenameRequest(BaseModel):
 def _require_token(
     request: Request, authorization: str | None = Header(default=None)
 ) -> None:
-    if not _TOKEN or len(_TOKEN) < 32:
-        raise HTTPException(503, "Set KUBEDOCK_WEB_TOKEN to a random value of at least 32 characters")
+    if not _USER_TOKENS and (not _TOKEN or len(_TOKEN) < 32):
+        raise HTTPException(503, "Set KUBEDOCK_WEB_TOKEN or configure KUBEDOCK_WEB_USERS with tokens of at least 32 characters")
     client_host = request.client.host if request.client else ""
     try:
         peer = ipaddress.ip_address(client_host)
@@ -651,6 +651,9 @@ def operations(limit: int = 100):
         return {"items": []}
     with sqlite3.connect(_AUDIT_DB) as db:
         db.row_factory = sqlite3.Row
+        columns = {row[1] for row in db.execute("PRAGMA table_info(operations)")}
+        if "username" not in columns:
+            db.execute("ALTER TABLE operations ADD COLUMN username TEXT NOT NULL DEFAULT 'single-admin'")
         rows = db.execute(
             "SELECT id,timestamp,connection_id,username,category,action,target,status,error_code "
             "FROM operations ORDER BY id DESC LIMIT ?", (bounded,)
