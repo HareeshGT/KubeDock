@@ -37,6 +37,13 @@ except json.JSONDecodeError as exc:
     raise RuntimeError("KUBEDOCK_WEB_USERS must be valid JSON") from exc
 if not isinstance(_USER_TOKENS, dict):
     raise RuntimeError("KUBEDOCK_WEB_USERS must be a JSON object")
+if _USER_TOKENS and not any(
+    isinstance(config, dict)
+    and len(str(config.get("token", ""))) >= 32
+    and str(config.get("role", "viewer")).lower() in {"admin", "operator", "viewer"}
+    for config in _USER_TOKENS.values()
+):
+    raise RuntimeError("KUBEDOCK_WEB_USERS must contain at least one valid 32+ character token and role")
 _CURRENT_USER: ContextVar[str] = ContextVar("kubedock_web_user", default="single-admin")
 _CURRENT_ROLE: ContextVar[str] = ContextVar("kubedock_web_role", default="admin")
 _AUDIT_DB = Path(os.environ.get(
@@ -329,7 +336,7 @@ def _ensure_mutable_namespace(namespace: str) -> str:
 def health():
     return {
         "status": "ok", "application": "KubeDock Web",
-        "runtime": "standalone-ssh", "token_configured": bool(_TOKEN) or bool(_USER_TOKENS),
+        "runtime": "standalone-ssh", "token_configured": (len(_TOKEN) >= 32) or bool(_USER_TOKENS),
         "multi_user_access": bool(_USER_TOKENS),
         "active_connections": len(runtime.list()),
     }
