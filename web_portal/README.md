@@ -105,7 +105,7 @@ The FastAPI schema is available at `/docs` on the local server. Authenticated en
 
 ## Dependencies and licenses
 
-Direct runtime dependencies are FastAPI (MIT), Pydantic (MIT), Uvicorn (BSD-3-Clause), and Paramiko (LGPL-2.1). Paramiko is already a KubeDock dependency. No proprietary frontend component or third-party browser runtime is introduced. The test workflow additionally installs pytest (MIT) and HTTPX (BSD-3-Clause). Review resolved transitive dependency licenses for each release build; this direct-dependency list is not a substitute for a generated SBOM/license audit.
+Direct runtime dependencies are FastAPI (MIT), Pydantic (MIT), PyYAML (MIT), Uvicorn (BSD-3-Clause), and Paramiko (LGPL-2.1). Paramiko is already a KubeDock dependency. No proprietary frontend component or third-party browser runtime is introduced. The test workflow additionally installs pytest (MIT) and HTTPX (BSD-3-Clause). Review resolved transitive dependency licenses for each release build; this direct-dependency list is not a substitute for a generated SBOM/license audit.
 
 ## Current limitations — do not treat this as desktop feature parity
 
