@@ -54,6 +54,7 @@ class WebPortalBoundaryTests(unittest.TestCase):
         self.assertIn("/api/kubernetes/{resource}", paths)
         self.assertIn("/api/kubernetes/apply", paths)
         self.assertIn("/api/kubernetes/apply-yaml", paths)
+        self.assertIn("/api/kubernetes/resources/{resource}/{name}", paths)
         self.assertIn("/api/kubernetes/contexts/{name}", paths)
         self.assertIn("/api/kubernetes/contexts/register", paths)
         self.assertIn("/api/kubernetes/contexts/delete", paths)
