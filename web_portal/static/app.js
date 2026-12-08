@@ -373,7 +373,7 @@
   }
   function formatBytes(n){if(!n)return"0 B";const u=["B","KB","MB","GB"];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),3);return (n/Math.pow(1024,i)).toFixed(i?1:0)+" "+u[i];}
   async function openEditor(path){try{const d=await api("/api/files/read?"+query({connection_id:active(),path}));state.editingPath=d.path;$("#editor-title").textContent=d.path;$("#editor-content").value=d.content;$("#editor-dialog").showModal();}catch(e){toast(e.message,true);}}
-  $("#editor-form").addEventListener("submit",async e=>{e.preventDefault();if(!confirm("Save changes to "+state.editingPath+" on the remote host?"))return;try{await api("/api/files/write?"+query({connection_id:active()}),{method:"POST",body:{path:state.editingPath,content:$("#editor-content").value}});$("#editor-dialog").close();toast("Remote file saved.");await loadFiles();}catch(err){toast(err.message,true);}});
+  $("#editor-form").addEventListener("submit",async e=>{e.preventDefault();if(!confirm("Save changes to "+state.editingPath+" on the remote host?"))return;try{await api("/api/files/write?"+query({connection_id:active()}),{method:"POST",body:{path:state.editingPath,content:$("#editor-content").value,confirm:true}});$("#editor-dialog").close();toast("Remote file saved.");await loadFiles();}catch(err){toast(err.message,true);}});
   async function uploadFile(event){
     const file=event.target.files?.[0];event.target.value="";if(!file)return;
     if(file.size>8_000_000){toast("Uploads are limited to 8 MB.",true);return;}
@@ -382,7 +382,7 @@
     try{
       const bytes=new Uint8Array(await file.arrayBuffer());let binary="";
       for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
-      await api("/api/files/upload?"+query({connection_id:active()}),{method:"POST",body:{path,content_base64:btoa(binary)}});
+      await api("/api/files/upload?"+query({connection_id:active()}),{method:"POST",body:{path,content_base64:btoa(binary),confirm:true}});
       toast("File uploaded.");await loadFiles();
     }catch(e){toast(e.message,true);}
   }
@@ -398,7 +398,7 @@
     const name=prompt("New file name or destination path:",path);if(!name||name===path)return;
     const destination=name.startsWith("/")?name:(state.filePath.replace(/\/$/,"")+"/"+name);
     if(!confirm("Rename "+path+" to "+destination+"?"))return;
-    try{await api("/api/files/rename?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{source:path,destination}});toast("File renamed.");await loadFiles();}catch(e){toast(e.message,true);}
+    try{await api("/api/files/rename?"+query({connection_id:active()}),{method:"POST",body:{source:path,destination,confirm:true}});toast("File renamed.");await loadFiles();}catch(e){toast(e.message,true);}
   }
   async function searchFiles(){
     const q=$("#file-search").value.trim();if(!q)return loadFiles();
@@ -413,8 +413,8 @@
       $("#file-results").querySelectorAll("[data-download-file]").forEach(b=>b.addEventListener("click",()=>downloadFile(b.dataset.downloadFile)));
     }catch(e){$("#file-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
-  async function deleteFile(path){if(!confirm("Permanently delete remote file "+path+"?"))return;try{await api("/api/files/delete?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{path}});toast("File deleted.");await loadFiles();}catch(e){toast(e.message,true);}}
-  async function makeFolder(){const name=prompt("New folder name:");if(!name)return;const path=(state.filePath.replace(/\/$/,"")+"/"+name).replace(/^\/\//,"/");try{await api("/api/files/mkdir?"+query({connection_id:active()}),{method:"POST",body:{path}});toast("Folder created.");await loadFiles();}catch(e){toast(e.message,true);}}
+  async function deleteFile(path){if(!confirm("Permanently delete remote file "+path+"?"))return;try{await api("/api/files/delete?"+query({connection_id:active()}),{method:"POST",body:{path,confirm:true}});toast("File deleted.");await loadFiles();}catch(e){toast(e.message,true);}}
+  async function makeFolder(){const name=prompt("New folder name:");if(!name)return;const path=(state.filePath.replace(/\/$/,"")+"/"+name).replace(/^\/\//,"/");try{await api("/api/files/mkdir?"+query({connection_id:active()}),{method:"POST",body:{path,confirm:true}});toast("Folder created.");await loadFiles();}catch(e){toast(e.message,true);}}
   async function renderTerminal(){
     if(!requireHost()){content.innerHTML=heading("Terminal","Connect to a host first.")+empty("No host connected","Terminal commands run on the selected remote machine.");return;}
     let settings={};try{settings=await api("/api/settings");}catch(e){}
