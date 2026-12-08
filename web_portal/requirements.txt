@@ -2,7 +2,7 @@
 # Direct package licenses:
 #   FastAPI: MIT
 #   Uvicorn: BSD-3-Clause
-#   Paramiko: LGPL-2.1-or-later
+#   Paramiko: LGPL-2.1
 # Paramiko is already used by the desktop application; it is required here
 # because the standalone server owns its own SSH sessions without PyQt.
 fastapi>=0.110,<1.0
