@@ -29,7 +29,7 @@ _AUDIT_DB = Path(os.environ.get(
     str(Path.home() / ".kubedock" / "web_portal_audit.sqlite3"),
 ))
 _FILE_ROOT = os.environ.get("KUBEDOCK_REMOTE_FILE_ROOT", "").strip()
-_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$")
+_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 _ID_RE = re.compile(r"^[A-Fa-f0-9][A-Fa-f0-9_.:-]{0,127}$")
 
 
