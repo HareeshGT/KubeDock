@@ -1,31 +1,73 @@
-# KubeDock Web migration
+# KubeDock Web — standalone browser runtime
 
-This is a new, isolated implementation surface. Existing desktop modules, the embedded Web App, services, settings and packaging files are not modified.
+This package is an isolated, headless web application under `web_portal/`. It does not import PyQt5, start the desktop application, or depend on the desktop process injecting an SSH client. Existing desktop modules and the embedded `webapp/` remain untouched.
 
-## Current slice
+## Run locally
 
-- Standalone FastAPI ASGI entry point: web_portal.app:app
-- Browser shell and responsive navigation surfaces for the major KubeDock domains.
-- Health endpoint reports the actual runtime attachment state.
-- No fabricated infrastructure inventory or connected-state data.
+From the repository root:
 
-Run from the repository root:
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r web_portal/requirements.txt
+export KUBEDOCK_WEB_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+uvicorn web_portal.app:app --host 127.0.0.1 --port 8765
+```
 
-    python -m pip install -r web_portal/requirements.txt
-    uvicorn web_portal.app:app --host 127.0.0.1 --port 8765
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765), then paste the value of `KUBEDOCK_WEB_TOKEN` into the access-token dialog. The token must contain at least 32 characters. The health endpoint is public; all infrastructure APIs require the bearer token.
 
-Open http://127.0.0.1:8765.
+## Remote access
 
-## Architecture constraint
+Use HTTPS whenever the service is reachable beyond loopback. One direct Uvicorn option is:
 
-The existing AppServices composition root includes services whose operations are coupled to PyQt worker lifecycles. The embedded web server also expects the desktop process to inject its managed Paramiko SSH session and desktop bridge. Simply mounting that server in another process would not create a standalone web application.
+```bash
+uvicorn web_portal.app:app --host 0.0.0.0 --port 8765 \
+  --ssl-certfile /path/to/fullchain.pem \
+  --ssl-keyfile /path/to/private-key.pem
+```
 
-The remaining migration must extract transport-independent service contracts and background jobs; create a headless runtime; add authentication, CSRF protection, authorization scopes, audit logging, rate limits and HTTPS controls; expose versioned APIs for SSH, Kubernetes, Docker, monitoring, remote files, terminal, AI/Ops Mind, settings and history; build browser modules against those APIs; preserve confirmation/RBAC/protected-namespace safeguards; and add API, integration and browser tests across supported operating systems.
+A reverse proxy is also suitable when it terminates TLS and forwards the request scheme correctly to the ASGI server. Do not expose the service over plain HTTP on a LAN or public network.
 
-## Dependency licensing
+## SSH trust and credentials
 
-The initial server uses FastAPI (MIT) and Uvicorn (BSD-3-Clause). No proprietary frontend component is introduced. Verify exact package and transitive dependency licenses before adding dependencies.
+- SSH passwords and private keys are submitted only to establish a session and are not persisted by this application.
+- Live SSH clients and credentials remain in server memory and are closed when a session is disconnected or the process exits.
+- SSH host keys are checked against the server user's system `known_hosts` file using Paramiko's strict reject policy. Unknown keys are not automatically trusted.
+- Before connecting, verify the host key fingerprint through a trusted channel, then add the verified key to the service account's `~/.ssh/known_hosts` file. Do not trust an unverified `ssh-keyscan` result.
+- Use a dedicated least-privilege SSH account. Kubernetes and Docker permissions are inherited from that remote account.
 
-## Security
+## Optional configuration
 
-Do not expose this preview server to an untrusted network. It currently has no user authentication or infrastructure-operation routes. The health endpoint does not expose credentials, cluster data or host inventory.
+| Variable | Purpose | Default |
+|---|---|---|
+| `KUBEDOCK_WEB_TOKEN` | Required bearer token (32+ characters) | unset; APIs unavailable |
+| `KUBEDOCK_REMOTE_FILE_ROOT` | Restrict SFTP browsing to this absolute remote directory | remote user's home |
+| `KUBEDOCK_WEB_ALLOW_SHELL` | Enable arbitrary remote command execution when set to `1` | disabled |
+| `KUBEDOCK_WEB_AUDIT_DB` | Path to local SQLite operation metadata | `~/.kubedock/web_portal_audit.sqlite3` |
+
+Arbitrary remote shell execution is deliberately disabled by default. Enabling it grants the authenticated token holder the shell permissions of the SSH account. Keep the token private and restrict network access.
+
+## Implemented browser workflows
+
+- **Overview:** live SSH sessions, host name, CPU count, uptime, memory and disk evidence.
+- **Compute & SSH:** establish/disconnect multiple in-memory SSH sessions and inspect host metrics.
+- **Kubernetes:** query pods, deployments, services, nodes, namespaces, events, ingresses, StatefulSets and DaemonSets; view pod logs; scale deployments and delete pods with explicit confirmation. Mutations to protected system namespaces are blocked.
+- **Docker:** list containers, images, volumes and networks; start, stop, restart and remove containers with explicit confirmation.
+- **Remote files:** browse within the configured root, open/edit UTF-8 files up to 2 MB, create folders and delete individual files with confirmation. Directory deletion is disabled. Existing symlinks are resolved and checked against the configured root.
+- **Terminal:** opt-in remote shell command execution with confirmation and audit metadata.
+- **Ops Mind:** collect read-only host, Kubernetes and Docker evidence; view the local operation audit trail. This is evidence collection, not an AI diagnosis or autonomous remediation.
+- **Settings:** view the runtime's active security/configuration posture.
+
+## API
+
+The FastAPI schema is available at `/docs` on the local server. Authenticated endpoints use the `Authorization: Bearer <token>` header. The web client stores the token in the current browser tab's session storage and never writes it to local storage.
+
+## Dependencies and licenses
+
+Direct runtime dependencies are FastAPI (MIT), Uvicorn (BSD-3-Clause), and Paramiko (LGPL-2.1-or-later). Paramiko is already a KubeDock dependency. No proprietary frontend component or third-party browser runtime is introduced. Review the resolved transitive dependency licenses for each release build; the direct-dependency list is not a substitute for a generated SBOM/license audit.
+
+## Current limitations — do not treat this as desktop feature parity
+
+This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, multi-user accounts/RBAC, per-user authorization scopes, cluster-context selection, Kubernetes mutation coverage beyond pod deletion/deployment scale, Docker exec/pull/build, file upload/download/search, interactive streaming terminal, AI provider configuration/investigations, settings/theme persistence, and browser end-to-end tests have not been migrated. The single bearer token is an administrator credential, not multi-user access control.
+
+No existing desktop files are modified by this web portal work. The existing embedded Web App remains available through the desktop application as before.
