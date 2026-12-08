@@ -114,10 +114,10 @@ def _require_token(
                 continue
             expected = str(config.get("token", ""))
             role = str(config.get("role", "viewer")).lower()
-            if len(expected) >= 32 and hmac.compare_digest(supplied, expected):
+            if len(expected) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
                 matched_user, matched_role = str(username)[:128], role
                 break
-    elif len(_TOKEN) >= 32 and hmac.compare_digest(supplied, _TOKEN):
+    elif len(_TOKEN) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), _TOKEN.encode("utf-8")):
         matched_user, matched_role = "single-admin", "admin"
     if matched_user is None or matched_role not in {"admin", "operator", "viewer"}:
         raise HTTPException(401, "A valid KubeDock access token is required")
@@ -485,8 +485,11 @@ def write_file(connection_id: str, payload: FileWriteRequest):
     connection, sftp = runtime.sftp(connection_id)
     try:
         target = _safe_sftp_path(sftp, payload.path, _remote_root(connection_id, sftp), allow_missing=True)
+        data = payload.content.encode("utf-8")
+        if len(data) > 2_000_000:
+            raise HTTPException(413, "Text editor saves are limited to 2 MB")
         with sftp.open(target, "wb") as handle:
-            handle.write(payload.content.encode("utf-8"))
+            handle.write(data)
         _audit(connection_id, "files", "write", target, "succeeded")
         return {"path": target, "written_bytes": len(payload.content.encode("utf-8"))}
     except UnsafeOperation as exc:
