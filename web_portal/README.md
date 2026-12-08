@@ -28,6 +28,31 @@ uvicorn web_portal.app:app --host 0.0.0.0 --port 8765 \
 
 A reverse proxy is also suitable when it terminates TLS and forwards the request scheme correctly to the ASGI server. Do not expose the service over plain HTTP on a LAN or public network.
 
+## Container deployment
+
+Build the standalone web image from the repository root:
+
+```bash
+docker build -f web_portal/Dockerfile -t kubedock-web .
+```
+
+Run it with a persistent audit volume and the SSH account's verified known-hosts file. For direct TLS, override the image command and mount your certificate/key:
+
+```bash
+export KUBEDOCK_WEB_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+docker volume create kubedock-web-audit
+docker run --rm --name kubedock-web \
+  -p 8765:8765 \
+  -e KUBEDOCK_WEB_TOKEN="$KUBEDOCK_WEB_TOKEN" \
+  -v "$HOME/.ssh/known_hosts:/home/kubedock/.ssh/known_hosts:ro" \
+  -v kubedock-web-audit:/home/kubedock/.kubedock \
+  -v "$PWD/certs:/certs:ro" \
+  kubedock-web uvicorn web_portal.app:app --host 0.0.0.0 --port 8765 \
+  --ssl-certfile /certs/fullchain.pem --ssl-keyfile /certs/privkey.pem
+```
+
+For a reverse proxy, terminate TLS at the proxy and configure Uvicorn's `--proxy-headers --forwarded-allow-ips` with the exact trusted proxy address (never trust arbitrary forwarded headers). Do not expose the container's plain-HTTP port directly to untrusted networks.
+
 ## SSH trust and credentials
 
 - SSH passwords and private keys are submitted only to establish a session and are not persisted by this application.
