@@ -72,7 +72,7 @@ Arbitrary remote shell execution is deliberately disabled by default. Enabling i
 - **Remote files:** browse/search within the configured root, open/edit UTF-8 files up to 2 MB, upload/download files up to 8 MB, rename files, create folders and delete individual files with confirmation. Directory deletion is disabled. Existing symlinks are resolved and checked against the configured root.
 - **Terminal:** opt-in interactive SSH shell streaming over an authenticated WebSocket plus a confirmed one-shot command runner. Both require an administrator token and explicit server-side shell enablement; actions are audited.
 - **Ops Mind:** collect read-only host, Kubernetes and Docker evidence; optionally submit that evidence and an investigation question to a server-configured OpenAI-compatible provider; view the local operation audit trail. AI output is advisory and never executes remediation.
-- **Settings:** view the runtime's active security/configuration posture.
+- **Settings:** view the runtime's active security/configuration posture and select a browser-persisted Midnight, Cyberpunk Neon or Rose Gold theme.
 
 ## API
 
@@ -84,6 +84,6 @@ Direct runtime dependencies are FastAPI (MIT), Pydantic (MIT), Uvicorn (BSD-3-Cl
 
 ## Current limitations — do not treat this as desktop feature parity
 
-This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, cluster-wide Kubernetes operations and additional resource-specific mutations beyond the supported namespaced manifest set, full terminal emulator features such as terminal resize/ANSI rendering, SSO/identity-provider integration, per-resource authorization scopes, settings/theme persistence, and browser end-to-end tests have not been migrated. The multi-user mode uses static role tokens rather than a full identity provider or user lifecycle. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
+This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, cluster-wide Kubernetes operations and additional resource-specific mutations beyond the supported namespaced manifest set, full terminal emulator features such as terminal resize/ANSI rendering, SSO/identity-provider integration, per-resource authorization scopes, server-side settings synchronization and browser end-to-end tests have not been migrated. Theme choice is stored locally in the browser. The multi-user mode uses static role tokens rather than a full identity provider or user lifecycle. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
 
 No existing desktop files are modified by this web portal work. The existing embedded Web App remains available through the desktop application as before.
