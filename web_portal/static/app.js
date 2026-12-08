@@ -25,6 +25,11 @@
   const active = () => state.active || state.connections[0]?.id || "";
   const requireHost = () => { if (!active()) { toast("Connect to an SSH host first.", true); return false; } return true; };
   const pageTitle = {overview:"Overview",kubernetes:"Kubernetes",docker:"Docker",compute:"Compute & SSH",files:"File Manager",terminal:"Terminal",ops:"Ops Mind",settings:"Settings"};
+  async function savePreferences(){
+    if(!state.token)return;
+    try{await api("/api/preferences",{method:"PUT",body:{theme:state.theme,kube_context:state.kubeContext||""}});}
+    catch(e){toast("Unable to sync preferences: "+e.message,true);}
+  }
   function applyTheme(theme){
     state.theme=["midnight","cyberpunk","rose-gold"].includes(theme)?theme:"midnight";
     document.body.classList.remove("theme-cyberpunk","theme-rose-gold");
@@ -71,6 +76,10 @@
       await refreshConnections();
       const access = await api("/api/settings");
       state.role = access.access_role || "viewer";
+      const preferences = await api("/api/preferences");
+      if (preferences.updated_at) state.theme = preferences.theme || state.theme;
+      state.kubeContext = preferences.kube_context || state.kubeContext;
+      applyTheme(state.theme);
       $("#quick-connect").classList.toggle("hidden", !["admin","operator"].includes(state.role));
       $("#navigation [data-page=terminal]").classList.toggle("hidden", state.role !== "admin");
       const renderers = {overview:renderOverview,kubernetes:renderKubernetes,docker:renderDocker,compute:renderCompute,files:renderFiles,terminal:renderTerminal,ops:renderOps,settings:renderSettings};
@@ -111,7 +120,7 @@
     $("#kube-refresh").addEventListener("click", loadKube);
     $("#kube-apply").classList.toggle("hidden",state.role==="viewer");$("#kube-apply").addEventListener("click",applyKubeManifest);$("#kube-context-register").classList.toggle("hidden",state.role!=="admin");$("#kube-context-delete").classList.toggle("hidden",state.role!=="admin");$("#kube-context-inspect").addEventListener("click",inspectKubeContext);$("#kube-context-register").addEventListener("click",registerKubeContext);$("#kube-context-delete").addEventListener("click",deleteKubeContext);
     $("#kube-resource").addEventListener("change", loadKube);
-    $("#kube-context").addEventListener("change", e => {state.kubeContext=e.target.value;loadKube();});
+    $("#kube-context").addEventListener("change", e => {state.kubeContext=e.target.value;savePreferences();loadKube();});
     await loadKubeContexts();
     $("#close-kube-logs").addEventListener("click", () => $("#kube-log-panel").classList.add("hidden"));
     await loadKube();
@@ -478,7 +487,7 @@
     let d={};try{d=await api("/api/settings");}catch(e){}
     content.innerHTML=heading("Settings","Runtime configuration and security posture.")+
       '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Access token</strong><small>Browser token stored in session storage</small></div><button class="button button-xs" id="change-token">Change</button></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.remote_shell_enabled?"warn":"good")+'">'+(d.remote_shell_enabled?"Enabled":"Disabled")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Appearance</div><select id="theme-select"><option value="midnight">Midnight</option><option value="cyberpunk">Cyberpunk Neon</option><option value="rose-gold">Rose Gold</option></select><div class="small muted" style="margin-top:12px">Current role</div><p>'+esc(d.access_role||"unknown")+'</p><div class="small muted">Access model</div><p>'+esc(d.multi_user_access?"Role-based access tokens":"Single administrator token")+'</p><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser&#39;s persistent storage.</div><button class="button button-danger" id="logout">Clear browser access token</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user&#39;s KubeDock data directory.</p>';
-    $("#theme-select").value=state.theme;$("#theme-select").addEventListener("change",e=>applyTheme(e.target.value));$("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
+    $("#theme-select").value=state.theme;$("#theme-select").addEventListener("change",e=>{applyTheme(e.target.value);savePreferences();});$("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
     $("#logout").addEventListener("click",()=>{if(state.terminalSocket)closeInteractiveTerminal();state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
   }
   function openConnect(){if(!state.token){$("#token-dialog").showModal();return;}$("#connect-dialog").showModal();}
