@@ -162,8 +162,8 @@
   async function renderDocker() {
     if (!requireHost()) {content.innerHTML=heading("Docker","Connect to a host with Docker CLI access.")+empty("No SSH host","Connect to a remote host first.");return;}
     content.innerHTML=heading("Docker","Inspect containers and images on the active remote host.")+
-      '<div class="toolbar"><select id="docker-view"><option value="containers">Containers</option><option value="images">Images</option><option value="volumes">Volumes</option><option value="networks">Networks</option></select><button class="button button-primary" id="docker-pull">＋ Pull image</button><button class="button button-primary" id="docker-refresh">Refresh inventory</button></div><section class="panel"><div class="panel-head"><div><h2 id="docker-title">Containers</h2><p id="docker-count">Live Docker CLI results</p></div><span class="status">Remote host</span></div><div id="docker-results">'+empty("Loading","Querying Docker on the active host…")+'</div></section>';
-    $("#docker-refresh").addEventListener("click",loadDocker);$("#docker-view").addEventListener("change",loadDocker);$("#docker-pull").classList.toggle("hidden",state.role==="viewer");$("#docker-pull").addEventListener("click",dockerPull);await loadDocker();
+      '<div class="toolbar"><select id="docker-view"><option value="containers">Containers</option><option value="images">Images</option><option value="volumes">Volumes</option><option value="networks">Networks</option><option value="stats">Live stats</option></select><button class="button" id="docker-build">Build image</button><button class="button button-primary" id="docker-pull">＋ Pull image</button><button class="button button-primary" id="docker-refresh">Refresh inventory</button></div><section class="panel"><div class="panel-head"><div><h2 id="docker-title">Containers</h2><p id="docker-count">Live Docker CLI results</p></div><span class="status">Remote host</span></div><div id="docker-results">'+empty("Loading","Querying Docker on the active host…")+'</div></section>';
+    $("#docker-refresh").addEventListener("click",loadDocker);$("#docker-view").addEventListener("change",loadDocker);$("#docker-pull").classList.toggle("hidden",state.role==="viewer");$("#docker-build").classList.toggle("hidden",state.role==="viewer");$("#docker-build").addEventListener("click",dockerBuild);$("#docker-pull").addEventListener("click",dockerPull);await loadDocker();
   }
   async function loadDocker() {
     const view=$("#docker-view").value;$("#docker-title").textContent=view[0].toUpperCase()+view.slice(1);$("#docker-results").innerHTML='<div class="empty">Loading Docker inventory…</div>';
@@ -171,16 +171,34 @@
       const d=await api("/api/docker/"+view+"?"+query({connection_id:active(),all:true})),items=d.items||[];$("#docker-count").textContent=items.length+" items returned";
       if(!items.length){$("#docker-results").innerHTML=empty("No "+view,"Docker returned an empty inventory.");return;}
       let headers,rows;
-      if(view==="containers"){headers=["Name","Image","Status","Ports","Actions"];rows=items.map(x=>'<tr><td><strong>'+esc(x.Names||x.ID)+'</strong><div class="muted small">'+esc(x.ID)+'</div></td><td>'+esc(x.Image)+'</td><td>'+esc(x.Status)+'</td><td>'+esc(x.Ports||"—")+'</td><td>'+(state.role==="viewer" ? '<span class="muted">Read-only</span>' : '<div class="table-actions"><button class="button button-xs" data-docker-logs="'+esc(x.ID)+'">Logs</button><button class="button button-xs" data-docker-inspect="'+esc(x.ID)+'">Inspect</button><button class="button button-xs" data-docker-action="start" data-id="'+esc(x.ID)+'">Start</button><button class="button button-xs" data-docker-action="restart" data-id="'+esc(x.ID)+'">Restart</button><button class="button button-xs button-danger" data-docker-action="stop" data-id="'+esc(x.ID)+'">Stop</button><button class="button button-xs button-danger" data-docker-action="remove" data-id="'+esc(x.ID)+'">Remove</button></div>')+'</td></tr>').join("");}
+      if(view==="containers"){headers=["Name","Image","Status","Ports","Actions"];rows=items.map(x=>'<tr><td><strong>'+esc(x.Names||x.ID)+'</strong><div class="muted small">'+esc(x.ID)+'</div></td><td>'+esc(x.Image)+'</td><td>'+esc(x.Status)+'</td><td>'+esc(x.Ports||"—")+'</td><td>'+(state.role==="viewer" ? '<span class="muted">Read-only</span>' : '<div class="table-actions"><button class="button button-xs" data-docker-logs="'+esc(x.ID)+'">Logs</button><button class="button button-xs" data-docker-inspect="'+esc(x.ID)+'">Inspect</button><button class="button button-xs" data-docker-exec="'+esc(x.ID)+'">Exec</button><button class="button button-xs" data-docker-action="start" data-id="'+esc(x.ID)+'">Start</button><button class="button button-xs" data-docker-action="restart" data-id="'+esc(x.ID)+'">Restart</button><button class="button button-xs button-danger" data-docker-action="stop" data-id="'+esc(x.ID)+'">Stop</button><button class="button button-xs button-danger" data-docker-action="remove" data-id="'+esc(x.ID)+'">Remove</button></div>')+'</td></tr>').join("");}
       else if(view==="images"){headers=["Repository","Tag","Image ID","Created","Size","Actions"];rows=items.map(x=>'<tr><td>'+esc(x.Repository)+'</td><td>'+esc(x.Tag)+'</td><td class="mono">'+esc(x.ID)+'</td><td>'+esc(x.CreatedSince)+'</td><td>'+esc(x.Size)+'</td><td>'+(state.role==="viewer" ? '<span class="muted">Read-only</span>' : '<button class="button button-xs button-danger" data-image-remove="'+esc(x.ID)+'">Remove</button>')+'</td></tr>').join("");}
+      else if(view==="stats"){headers=["Container","CPU","Memory","Memory %","Network I/O","Block I/O","PIDs"];rows=items.map(x=>'<tr><td>'+esc(x.Name||x.Container)+'</td><td>'+esc(x.CPUPerc)+'</td><td>'+esc(x.MemUsage)+'</td><td>'+esc(x.MemPerc)+'</td><td>'+esc(x.NetIO)+'</td><td>'+esc(x.BlockIO)+'</td><td>'+esc(x.PIDs)+'</td></tr>').join("");}
       else if(view==="volumes"){headers=["Name","Driver","Mountpoint"];rows=items.map(x=>'<tr><td>'+esc(x.Name)+'</td><td>'+esc(x.Driver)+'</td><td class="mono">'+esc(x.Mountpoint||"—")+'</td></tr>').join("");}
       else{headers=["Network","ID","Driver","Scope"];rows=items.map(x=>'<tr><td>'+esc(x.Name)+'</td><td class="mono">'+esc(x.ID)+'</td><td>'+esc(x.Driver)+'</td><td>'+esc(x.Scope)+'</td></tr>').join("");}
       $("#docker-results").innerHTML='<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
       $("#docker-results").querySelectorAll("[data-docker-action]").forEach(b=>b.addEventListener("click",()=>dockerAction(b.dataset.id,b.dataset.dockerAction)));
       $("#docker-results").querySelectorAll("[data-docker-logs]").forEach(b=>b.addEventListener("click",()=>dockerDetail(b.dataset.dockerLogs,"logs")));
       $("#docker-results").querySelectorAll("[data-docker-inspect]").forEach(b=>b.addEventListener("click",()=>dockerDetail(b.dataset.dockerInspect,"inspect")));
+      $("#docker-results").querySelectorAll("[data-docker-exec]").forEach(b=>b.addEventListener("click",()=>dockerExec(b.dataset.dockerExec)));
       $("#docker-results").querySelectorAll("[data-image-remove]").forEach(b=>b.addEventListener("click",()=>dockerImageRemove(b.dataset.imageRemove)));
     }catch(e){$("#docker-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function dockerBuild(){
+    const image=prompt("Image tag to build (for example my-app:dev):");if(!image)return;
+    const contextPath=prompt("Remote Docker build context directory:",state.filePath||".");if(!contextPath)return;
+    if(!confirm("Run docker build -t "+image+" "+contextPath+" on the remote host?"))return;
+    try{const d=await api("/api/docker/build?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,image,context_path:contextPath}});showCommandResult("Docker build",d);await loadDocker();}catch(e){toast(e.message,true);}
+  }
+  async function dockerExec(id){
+    const command=prompt("Command to run inside container "+id+":","sh");if(!command)return;
+    if(!confirm("Execute command inside container "+id+"?"))return;
+    try{const d=await api("/api/docker/containers/"+encodeURIComponent(id)+"/exec?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,command}});showCommandResult("Docker exec · "+id,d);}catch(e){toast(e.message,true);}
+  }
+  function showCommandResult(title,result){
+    let panel=$("#command-result");if(!panel){panel=document.createElement("section");panel.id="command-result";panel.className="panel";content.appendChild(panel);}
+    panel.innerHTML='<div class="panel-head"><h2>'+esc(title)+' · exit '+esc(result.exit_code)+'</h2><button class="button button-xs" id="close-command-result">Close</button></div><pre class="code-block"></pre>';
+    panel.querySelector("pre").textContent=(result.stdout||"")+(result.stderr?"\n"+result.stderr:"");$("#close-command-result").addEventListener("click",()=>panel.remove());panel.scrollIntoView({behavior:"smooth",block:"start"});
   }
   async function dockerImageRemove(image){
     if(!confirm("Remove image "+image+" from the remote Docker host?"))return;
