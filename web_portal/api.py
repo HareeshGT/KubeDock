@@ -151,6 +151,11 @@ class FileWriteRequest(BaseModel):
     content: str = Field(max_length=2_000_000)
 
 
+class PreferencesRequest(BaseModel):
+    theme: str = Field(default="midnight", pattern=r"^(midnight|cyberpunk|rose-gold)$")
+    kube_context: str = Field(default="", max_length=128)
+
+
 class AIQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
@@ -1605,6 +1610,42 @@ def ops_mind_analyze(connection_id: str, payload: AIQuestionRequest):
         raise HTTPException(502, "Unable to reach the configured AI provider") from exc
     except (KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(502, "AI provider returned an invalid response") from exc
+
+
+@router.get("/preferences", dependencies=[Depends(_require_token)])
+def get_preferences():
+    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True)
+    username = _CURRENT_USER.get()[:128]
+    with sqlite3.connect(_AUDIT_DB) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS preferences (
+            username TEXT PRIMARY KEY, theme TEXT NOT NULL DEFAULT 'midnight',
+            kube_context TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL)""")
+        row = db.execute(
+            "SELECT theme,kube_context,updated_at FROM preferences WHERE username=?",
+            (username,),
+        ).fetchone()
+    if not row:
+        return {"theme": "midnight", "kube_context": "", "updated_at": None}
+    return {"theme": row[0], "kube_context": row[1], "updated_at": row[2]}
+
+
+@router.put("/preferences", dependencies=[Depends(_require_token)])
+def save_preferences(payload: PreferencesRequest):
+    context = payload.kube_context.strip()
+    if context and not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", context):
+        raise HTTPException(400, "Invalid Kubernetes context preference")
+    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True)
+    username = _CURRENT_USER.get()[:128]
+    updated_at = time.time()
+    with sqlite3.connect(_AUDIT_DB) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS preferences (
+            username TEXT PRIMARY KEY, theme TEXT NOT NULL DEFAULT 'midnight',
+            kube_context TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL)""")
+        db.execute("""INSERT INTO preferences(username,theme,kube_context,updated_at)
+            VALUES(?,?,?,?) ON CONFLICT(username) DO UPDATE SET
+            theme=excluded.theme,kube_context=excluded.kube_context,updated_at=excluded.updated_at""",
+            (username, payload.theme, context, updated_at))
+    return {"ok": True, "theme": payload.theme, "kube_context": context, "updated_at": updated_at}
 
 
 @router.get("/settings", dependencies=[Depends(_require_token)])
