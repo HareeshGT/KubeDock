@@ -624,6 +624,9 @@ def register_kubernetes_context(connection_id: str, payload: KubernetesContextRe
         if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", value):
             raise HTTPException(400, "Invalid context, cluster or user identifier")
     namespace = _ensure_mutable_namespace(payload.namespace)
+    existing_contexts = _run(connection_id, "kubectl config get-contexts -o name", timeout=15).splitlines()
+    if payload.context_name in [item.strip() for item in existing_contexts]:
+        raise HTTPException(409, "That context already exists; choose a new name")
     clusters = _run(connection_id, "kubectl config get-clusters", timeout=15).splitlines()
     users = _run(connection_id, "kubectl config get-users", timeout=15).splitlines()
     if payload.cluster not in clusters or payload.user not in users:
