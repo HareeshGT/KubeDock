@@ -51,6 +51,10 @@ class ScaleRequest(ConfirmRequest):
     replicas: int = Field(ge=0, le=1000)
 
 
+class DockerImageRequest(ConfirmRequest):
+    image: str = Field(min_length=1, max_length=256)
+
+
 class FileWriteRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     content: str = Field(max_length=2_000_000)
@@ -487,6 +491,76 @@ def pod_logs(name: str, connection_id: str, namespace: str = "default", tail: in
         timeout=45,
     )
     return {"name": name, "namespace": namespace, "logs": output}
+
+
+@router.post("/docker/images/pull", dependencies=[Depends(_require_token)])
+def docker_pull_image(connection_id: str, payload: DockerImageRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    image = payload.image.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}", image):
+        raise HTTPException(400, "Invalid Docker image reference")
+    try:
+        output = _run(connection_id, f"docker pull {shlex.quote(image)}", timeout=120)
+        _audit(connection_id, "docker", "pull-image", image, "succeeded")
+        return {"result": output[-12000:]}
+    except HTTPException as exc:
+        _audit(connection_id, "docker", "pull-image", image, "failed", exc.status_code)
+        raise
+
+
+@router.post("/docker/images/remove", dependencies=[Depends(_require_token)])
+def docker_remove_image(connection_id: str, payload: DockerImageRequest):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    image = payload.image.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}", image):
+        raise HTTPException(400, "Invalid Docker image reference")
+    try:
+        output = _run(connection_id, f"docker image rm {shlex.quote(image)}", timeout=60)
+        _audit(connection_id, "docker", "remove-image", image, "succeeded")
+        return {"result": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "docker", "remove-image", image, "failed", exc.status_code)
+        raise
+
+
+@router.post("/kubernetes/deployments/{name}/restart", dependencies=[Depends(_require_token)])
+def restart_deployment(name: str, connection_id: str, payload: ConfirmRequest,
+                       namespace: str = "default", context: str | None = None):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    name, namespace = _resource_name(name), _ensure_mutable_namespace(namespace)
+    try:
+        output = _run(
+            connection_id,
+            f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} rollout restart deployment {shlex.quote(name)}",
+            timeout=60,
+        )
+        _audit(connection_id, "kubernetes", "restart-deployment", f"{namespace}/{name}", "succeeded")
+        return {"result": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "restart-deployment", f"{namespace}/{name}", "failed", exc.status_code)
+        raise
+
+
+@router.post("/kubernetes/deployments/{name}/delete", dependencies=[Depends(_require_token)])
+def delete_deployment(name: str, connection_id: str, payload: ConfirmRequest,
+                      namespace: str = "default", context: str | None = None):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    name, namespace = _resource_name(name), _ensure_mutable_namespace(namespace)
+    try:
+        output = _run(
+            connection_id,
+            f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} delete deployment {shlex.quote(name)} --wait=false",
+            timeout=60,
+        )
+        _audit(connection_id, "kubernetes", "delete-deployment", f"{namespace}/{name}", "succeeded")
+        return {"result": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "delete-deployment", f"{namespace}/{name}", "failed", exc.status_code)
+        raise
 
 
 @router.get("/docker/containers/{container_id}/inspect", dependencies=[Depends(_require_token)])
