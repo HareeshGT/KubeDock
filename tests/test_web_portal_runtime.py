@@ -54,6 +54,10 @@ class WebPortalBoundaryTests(unittest.TestCase):
         self.assertIn("/api/kubernetes/{resource}", paths)
         self.assertIn("/api/kubernetes/apply", paths)
         self.assertIn("/api/docker/build", paths)
+        self.assertIn("/api/docker/containers/create", paths)
+        self.assertIn("/api/docker/compose", paths)
+        self.assertIn("/api/system/identity", paths)
+        self.assertIn("/api/system/{kind}", paths)
         self.assertIn("/api/terminal/execute", paths)
         self.assertIn("/api/terminal/ws", paths)
 
