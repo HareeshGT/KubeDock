@@ -1,0 +1,246 @@
+(() => {
+  "use strict";
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", connections:[], active:"", filePath:"", editingPath:"", shellEnabled:false };
+  const content = $("#page-content");
+  const toast = (message, error = false) => {
+    const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
+    clearTimeout(toast.timer); toast.timer = setTimeout(() => el.className = "toast", 3200);
+  };
+  const query = (params) => new URLSearchParams(params).toString();
+  async function api(path, options = {}) {
+    if (!state.token) { $("#token-dialog").showModal(); throw new Error("Enter the KubeDock access token first."); }
+    const headers = new Headers(options.headers || {});
+    headers.set("Authorization", "Bearer " + state.token);
+    if (options.body && typeof options.body !== "string") {
+      headers.set("Content-Type", "application/json"); options.body = JSON.stringify(options.body);
+    }
+    const response = await fetch(path, {...options, headers});
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { state.token = ""; sessionStorage.removeItem("kubedock_token"); $("#token-dialog").showModal(); }
+    if (!response.ok) throw new Error(data.detail || ("Request failed (" + response.status + ")"));
+    return data;
+  }
+  const active = () => state.active || state.connections[0]?.id || "";
+  const requireHost = () => { if (!active()) { toast("Connect to an SSH host first.", true); return false; } return true; };
+  const pageTitle = {overview:"Overview",kubernetes:"Kubernetes",docker:"Docker",compute:"Compute & SSH",files:"File Manager",terminal:"Terminal",ops:"Ops Mind",settings:"Settings"};
+  function setPage(page) {
+    if (!pageTitle[page]) page = "overview";
+    state.page = page;
+    document.querySelectorAll(".nav-link").forEach(link => link.classList.toggle("active", link.dataset.page === page));
+    $("#page-name").textContent = pageTitle[page];
+    render();
+  }
+  function heading(title, subtitle, action = "") {
+    return '<div class="page-heading"><div><div class="eyebrow">KUBEDOCK / ' + esc(title.toUpperCase()) + '</div><h1>' + esc(title) + '</h1><p>' + esc(subtitle) + '</p></div>' + action + '</div>';
+  }
+  function metric(label, value, foot) {
+    return '<article class="metric-card"><div class="metric-label">' + esc(label) + '</div><div class="metric-value">' + esc(value) + '</div><div class="metric-foot">' + esc(foot) + '</div></article>';
+  }
+  function empty(title, message) {
+    return '<div class="empty"><strong>' + esc(title) + '</strong><p>' + esc(message) + '</p></div>';
+  }
+  function connectionOptions() {
+    return state.connections.map(c => '<option value="' + esc(c.id) + '" ' + (c.id === active() ? "selected" : "") + '>' + esc(c.username + "@" + c.host) + '</option>').join("");
+  }
+  async function refreshConnections() {
+    const data = await api("/api/connections");
+    state.connections = data;
+    if (!state.connections.some(c => c.id === state.active)) state.active = state.connections[0]?.id || "";
+    $("#active-connection").innerHTML = '<option value="">Select host</option>' + connectionOptions();
+    const dot = $("#connection-dot"), label = $("#connection-label");
+    dot.classList.toggle("live", !!active());
+    label.textContent = state.connections.length ? state.connections.length + " host session" + (state.connections.length === 1 ? "" : "s") : "No active host";
+  }
+  async function render() {
+    try {
+      if (!state.token) {
+        content.innerHTML = heading(pageTitle[state.page], "Connect to your infrastructure from a browser.") +
+          '<div class="hero-panel"><div><h2>Welcome to KubeDock Web</h2><p>Authenticate with the server access token, then connect to a remote host over SSH. Your credentials are held in memory for this session only.</p></div><button class="button button-primary" id="open-token">Enter access token</button></div>';
+        return;
+      }
+      await refreshConnections();
+      const renderers = {overview:renderOverview,kubernetes:renderKubernetes,docker:renderDocker,compute:renderCompute,files:renderFiles,terminal:renderTerminal,ops:renderOps,settings:renderSettings};
+      await renderers[state.page]();
+    } catch (error) {
+      content.innerHTML = heading(pageTitle[state.page], "The request could not be completed.") +
+        '<div class="notice">' + esc(error.message) + '</div><button class="button" id="retry">Retry</button>';
+      $("#retry")?.addEventListener("click", render);
+    }
+  }
+  async function renderOverview() {
+    let system = null;
+    if (active()) { try { system = await api("/api/connections/" + encodeURIComponent(active()) + "/system"); } catch (e) { system = {error:e.message}; } }
+    const cpu = system?.cpu || "—";
+    const host = system?.hostname || "No host connected";
+    const disk = system?.disk ? system.disk.split("\n").slice(1,4).join("\n") : "—";
+    const memory = system?.memory ? system.memory.split("\n").slice(1,3).join("\n") : "—";
+    content.innerHTML = heading("Infrastructure overview","Live inventory is fetched from the selected SSH host.",'<button class="button button-primary" id="connect-action">＋ Connect host</button>') +
+      '<section class="hero-panel"><div><div class="eyebrow">ACTIVE ENVIRONMENT</div><h2>' + esc(host) + '</h2><p>' + esc(system?.platform || (active() ? "SSH session connected" : "No active SSH session")) + '</p></div><span class="hero-mark">' + (active() ? "● CONNECTED" : "○ DISCONNECTED") + '</span></section>' +
+      '<div class="metric-grid">' + metric("SSH sessions",state.connections.length,"Live in-memory sessions") + metric("CPU cores",cpu,"Reported by remote host") + metric("Kubernetes","Live query","kubectl availability depends on host") + metric("Docker","Live query","Docker CLI availability depends on host") + '</div>' +
+      '<div class="split"><section class="panel"><div class="panel-head"><div><h2>Connected hosts</h2><p>Active SSH sessions on this server process</p></div><button class="button button-xs" id="refresh-overview">Refresh</button></div>' +
+      (state.connections.length ? state.connections.map(c => '<div class="host-card"><div><strong>' + esc(c.username + "@" + c.host) + '</strong><small>' + esc("Port " + c.port + " · Connected " + new Date(c.connected_at * 1000).toLocaleString()) + '</small></div><button class="button button-xs button-danger" data-disconnect="' + esc(c.id) + '">Disconnect</button></div>').join("") : empty("No hosts connected","Connect to a Linux host to load live metrics and infrastructure inventory.")) +
+      '</section><section class="panel"><div class="panel-head"><div><h2>Host snapshot</h2><p>Read-only host commands</p></div></div><div class="small muted">Memory</div><pre class="code-block">' + esc(memory) + '</pre><div class="small muted" style="margin-top:12px">Disk</div><pre class="code-block">' + esc(disk) + '</pre></section></div>' +
+      '<div class="module-grid" style="margin-top:16px"><article class="module-card"><h3>Kubernetes</h3><p>Inspect cluster workloads, events, pod logs and deployment scale.</p><a class="module-link" href="#kubernetes">Open Kubernetes →</a></article><article class="module-card"><h3>Docker</h3><p>Browse containers, images, volumes and networks with guarded lifecycle actions.</p><a class="module-link" href="#docker">Open Docker →</a></article><article class="module-card"><h3>Remote files</h3><p>Browse and edit UTF-8 files within the configured remote home or file root.</p><a class="module-link" href="#files">Open file manager →</a></article></div>';
+    $("#connect-action")?.addEventListener("click", openConnect);
+    $("#refresh-overview")?.addEventListener("click", render);
+    content.querySelectorAll("[data-disconnect]").forEach(b => b.addEventListener("click", () => disconnect(b.dataset.disconnect)));
+  }
+  async function renderKubernetes() {
+    if (!requireHost()) { content.innerHTML = heading("Kubernetes","Connect to a host with kubectl configured.") + empty("No SSH host","Use Connect host to establish a remote session."); return; }
+    content.innerHTML = heading("Kubernetes","Live cluster inventory via kubectl on the active SSH host.") +
+      '<div class="toolbar"><select id="kube-resource"><option value="pods">Pods</option><option value="deployments">Deployments</option><option value="services">Services</option><option value="nodes">Nodes</option><option value="namespaces">Namespaces</option><option value="events">Events</option><option value="ingresses">Ingresses</option><option value="statefulsets">StatefulSets</option><option value="daemonsets">DaemonSets</option></select><input id="kube-namespace" placeholder="Namespace (blank = all)" /><button class="button button-primary" id="kube-refresh">Load resources</button></div><section class="panel"><div class="panel-head"><div><h2 id="kube-title">Pods</h2><p id="kube-count">Choose a resource to query the cluster.</p></div><span class="status">Read-only inventory</span></div><div id="kube-results">' + empty("Ready to query","No cluster data is cached; click Load resources.") + '</div></section><section class="panel hidden" id="kube-log-panel"><div class="panel-head"><h2 id="kube-log-title">Pod logs</h2><button class="button button-xs" id="close-kube-logs">Close</button></div><pre class="code-block" id="kube-log-output"></pre></section>';
+    $("#kube-refresh").addEventListener("click", loadKube);
+    $("#kube-resource").addEventListener("change", loadKube);
+    $("#close-kube-logs").addEventListener("click", () => $("#kube-log-panel").classList.add("hidden"));
+    await loadKube();
+  }
+  async function loadKube() {
+    const resource = $("#kube-resource").value, namespace = $("#kube-namespace").value.trim();
+    $("#kube-title").textContent = resource[0].toUpperCase() + resource.slice(1);
+    $("#kube-results").innerHTML = '<div class="empty">Loading live cluster data…</div>';
+    try {
+      const data = await api("/api/kubernetes/" + resource + "?" + query({connection_id:active(),namespace}));
+      const items = data.items || []; $("#kube-count").textContent = items.length + " resources returned";
+      if (!items.length) { $("#kube-results").innerHTML = empty("No resources found","The selected resource returned an empty list."); return; }
+      let rows = "";
+      if (resource === "pods") rows = items.map(x => {
+        const m=x.metadata||{}, s=x.status||{};
+        return '<tr><td><strong>' + esc(m.name) + '</strong></td><td>' + esc(m.namespace) + '</td><td><span class="status ' + (s.phase==="Running"?"good":s.phase==="Failed"?"bad":"warn") + '">' + esc(s.phase||"Unknown") + '</span></td><td>' + esc(x.spec?.nodeName||"—") + '</td><td><div class="table-actions"><button class="button button-xs" data-pod-logs="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Logs</button><button class="button button-xs button-danger" data-pod-delete="' + esc(m.name) + '" data-ns="' + esc(m.namespace) + '">Delete</button></div></td></tr>';
+      }).join("");
+      else if (resource === "deployments") rows = items.map(x => {const m=x.metadata||{},s=x.status||{},spec=x.spec||{};return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace)+'</td><td>'+esc((s.readyReplicas||0)+' / '+(spec.replicas??1))+'</td><td>'+esc(s.availableReplicas||0)+'</td><td><button class="button button-xs" data-scale="'+esc(m.name)+'" data-ns="'+esc(m.namespace)+'">Scale</button></td></tr>';}).join("");
+      else rows = items.map(x => {const m=x.metadata||{},s=x.status||{};return '<tr><td><strong>'+esc(m.name)+'</strong></td><td>'+esc(m.namespace||"—")+'</td><td>'+esc(s.phase||s.type||x.spec?.type||"—")+'</td><td>'+esc(m.creationTimestamp||"—")+'</td><td class="muted">—</td></tr>';}).join("");
+      const headers = resource==="pods" ? ["Name","Namespace","Phase","Node","Actions"] : resource==="deployments" ? ["Name","Namespace","Ready / Desired","Available","Actions"] : ["Name","Namespace","Status / Type","Created","Details"];
+      $("#kube-results").innerHTML = '<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+      $("#kube-results").querySelectorAll("[data-pod-logs]").forEach(b=>b.addEventListener("click",()=>loadPodLogs(b.dataset.podLogs,b.dataset.ns)));
+      $("#kube-results").querySelectorAll("[data-pod-delete]").forEach(b=>b.addEventListener("click",()=>deletePod(b.dataset.podDelete,b.dataset.ns)));
+      $("#kube-results").querySelectorAll("[data-scale]").forEach(b=>b.addEventListener("click",()=>scaleDeployment(b.dataset.scale,b.dataset.ns)));
+    } catch(e) { $("#kube-results").innerHTML = '<div class="notice">'+esc(e.message)+'</div>'; }
+  }
+  async function loadPodLogs(name, namespace) {
+    try { const d=await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/logs?"+query({connection_id:active(),namespace,tail:300})); $("#kube-log-title").textContent="Logs · "+name; $("#kube-log-output").textContent=d.logs; $("#kube-log-panel").classList.remove("hidden"); }
+    catch(e){toast(e.message,true);}
+  }
+  async function deletePod(name, namespace) {
+    if (!confirm("Delete pod "+name+" in namespace "+namespace+"? This is a live cluster operation.")) return;
+    try { await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/delete?"+query({connection_id:active(),namespace}),{method:"POST",body:{confirm:true}}); toast("Pod deletion requested."); await loadKube(); }
+    catch(e){toast(e.message,true);}
+  }
+  async function scaleDeployment(name, namespace) {
+    const value=prompt("Set desired replicas for "+name+" ("+namespace+"):","2");
+    if(value===null)return; const replicas=Number(value);
+    if(!Number.isInteger(replicas)||replicas<0||replicas>1000){toast("Enter a whole number from 0 to 1000.",true);return;}
+    if(!confirm("Scale deployment "+name+" to "+replicas+" replicas?"))return;
+    try{await api("/api/kubernetes/deployments/"+encodeURIComponent(name)+"/scale?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,namespace,replicas}});toast("Deployment scale requested.");await loadKube();}catch(e){toast(e.message,true);}
+  }
+  async function renderDocker() {
+    if (!requireHost()) {content.innerHTML=heading("Docker","Connect to a host with Docker CLI access.")+empty("No SSH host","Connect to a remote host first.");return;}
+    content.innerHTML=heading("Docker","Inspect containers and images on the active remote host.")+
+      '<div class="toolbar"><select id="docker-view"><option value="containers">Containers</option><option value="images">Images</option><option value="volumes">Volumes</option><option value="networks">Networks</option></select><button class="button button-primary" id="docker-refresh">Refresh inventory</button></div><section class="panel"><div class="panel-head"><div><h2 id="docker-title">Containers</h2><p id="docker-count">Live Docker CLI results</p></div><span class="status">Remote host</span></div><div id="docker-results">'+empty("Loading","Querying Docker on the active host…")+'</div></section>';
+    $("#docker-refresh").addEventListener("click",loadDocker);$("#docker-view").addEventListener("change",loadDocker);await loadDocker();
+  }
+  async function loadDocker() {
+    const view=$("#docker-view").value;$("#docker-title").textContent=view[0].toUpperCase()+view.slice(1);$("#docker-results").innerHTML='<div class="empty">Loading Docker inventory…</div>';
+    try{
+      const d=await api("/api/docker/"+view+"?"+query({connection_id:active(),all:true})),items=d.items||[];$("#docker-count").textContent=items.length+" items returned";
+      if(!items.length){$("#docker-results").innerHTML=empty("No "+view,"Docker returned an empty inventory.");return;}
+      let headers,rows;
+      if(view==="containers"){headers=["Name","Image","Status","Ports","Actions"];rows=items.map(x=>'<tr><td><strong>'+esc(x.Names||x.ID)+'</strong><div class="muted small">'+esc(x.ID)+'</div></td><td>'+esc(x.Image)+'</td><td>'+esc(x.Status)+'</td><td>'+esc(x.Ports||"—")+'</td><td><div class="table-actions"><button class="button button-xs" data-docker-action="start" data-id="'+esc(x.ID)+'">Start</button><button class="button button-xs" data-docker-action="restart" data-id="'+esc(x.ID)+'">Restart</button><button class="button button-xs button-danger" data-docker-action="stop" data-id="'+esc(x.ID)+'">Stop</button><button class="button button-xs button-danger" data-docker-action="remove" data-id="'+esc(x.ID)+'">Remove</button></div></td></tr>').join("");}
+      else if(view==="images"){headers=["Repository","Tag","Image ID","Created","Size"];rows=items.map(x=>'<tr><td>'+esc(x.Repository)+'</td><td>'+esc(x.Tag)+'</td><td class="mono">'+esc(x.ID)+'</td><td>'+esc(x.CreatedSince)+'</td><td>'+esc(x.Size)+'</td></tr>').join("");}
+      else if(view==="volumes"){headers=["Name","Driver","Mountpoint"];rows=items.map(x=>'<tr><td>'+esc(x.Name)+'</td><td>'+esc(x.Driver)+'</td><td class="mono">'+esc(x.Mountpoint||"—")+'</td></tr>').join("");}
+      else{headers=["Network","ID","Driver","Scope"];rows=items.map(x=>'<tr><td>'+esc(x.Name)+'</td><td class="mono">'+esc(x.ID)+'</td><td>'+esc(x.Driver)+'</td><td>'+esc(x.Scope)+'</td></tr>').join("");}
+      $("#docker-results").innerHTML='<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+      $("#docker-results").querySelectorAll("[data-docker-action]").forEach(b=>b.addEventListener("click",()=>dockerAction(b.dataset.id,b.dataset.dockerAction)));
+    }catch(e){$("#docker-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function dockerAction(id,action){if(!confirm(action.toUpperCase()+" container "+id+"? This changes the remote Docker host."))return;try{await api("/api/docker/containers/"+encodeURIComponent(id)+"/"+action+"?"+query({connection_id:active()}),{method:"POST",body:{confirm:true}});toast("Docker "+action+" completed.");await loadDocker();}catch(e){toast(e.message,true);}}
+  async function renderCompute(){
+    content.innerHTML=heading("Compute & SSH","Manage live remote sessions and inspect host health.",'<button class="button button-primary" id="compute-connect">＋ Connect host</button>')+
+      '<div class="split"><section class="panel"><div class="panel-head"><div><h2>SSH sessions</h2><p>Credentials are not persisted by this web runtime.</p></div></div><div id="host-list"></div></section><section class="panel"><div class="panel-head"><div><h2>Host metrics</h2><p>Reported by remote Linux utilities.</p></div><button class="button button-xs" id="metrics-refresh">Refresh</button></div><div id="host-metrics">'+empty("Select a host","Host metrics appear here after connecting.")+'</div></section></div>';
+    $("#compute-connect").addEventListener("click",openConnect);$("#metrics-refresh").addEventListener("click",loadMetrics);
+    $("#host-list").innerHTML=state.connections.length?state.connections.map(c=>'<div class="host-card"><div><strong>'+esc(c.username+"@"+c.host)+'</strong><small>'+esc("SSH "+c.port+" · "+new Date(c.connected_at*1000).toLocaleString())+'</small></div><div class="table-actions"><button class="button button-xs" data-select-host="'+esc(c.id)+'">Use</button><button class="button button-xs button-danger" data-disconnect="'+esc(c.id)+'">Disconnect</button></div></div>').join(""):empty("No active sessions","Connect to a remote Linux machine.");
+    $("#host-list").querySelectorAll("[data-select-host]").forEach(b=>b.addEventListener("click",()=>{state.active=b.dataset.selectHost;render();}));
+    $("#host-list").querySelectorAll("[data-disconnect]").forEach(b=>b.addEventListener("click",()=>disconnect(b.dataset.disconnect)));
+    await loadMetrics();
+  }
+  async function loadMetrics(){
+    if(!active()){$("#host-metrics").innerHTML=empty("No active host","Connect to a host first.");return;}
+    try{const d=await api("/api/connections/"+encodeURIComponent(active())+"/system");$("#host-metrics").innerHTML='<div class="small muted">Hostname</div><div style="font-weight:700;margin-bottom:10px">'+esc(d.hostname)+'</div><div class="small muted">Operating system</div><div style="margin-bottom:10px">'+esc(d.platform)+'</div><div class="small muted">Uptime</div><div style="margin-bottom:10px">'+esc(d.uptime)+'</div><div class="small muted">CPU cores</div><div style="margin-bottom:10px">'+esc(d.cpu)+'</div><div class="small muted">Memory</div><pre class="code-block">'+esc(d.memory)+'</pre><div class="small muted" style="margin-top:10px">Disk usage</div><pre class="code-block">'+esc(d.disk)+'</pre>';}catch(e){$("#host-metrics").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function renderFiles(){
+    if(!requireHost()){content.innerHTML=heading("File Manager","Connect to a host to browse remote files.")+empty("No host connected","Remote file access requires an SSH session.");return;}
+    content.innerHTML=heading("Remote file manager","Browse and edit UTF-8 files within the configured server-side root.")+
+      '<div class="toolbar"><input id="file-path" placeholder="Remote path" value="'+esc(state.filePath)+'"><button class="button button-primary" id="file-go">Open path</button><button class="button" id="file-up">Parent</button><button class="button" id="file-mkdir">＋ Folder</button></div><section class="panel"><div class="panel-head"><div><h2>Remote directory</h2><p id="file-current-path">Loading…</p></div><button class="button button-xs" id="file-refresh">Refresh</button></div><div id="file-results">'+empty("Loading","Reading remote directory…")+'</div></section><p class="footer-note">Directory deletion is disabled. Text editor is limited to UTF-8 files up to 2 MB. File root is controlled by KUBEDOCK_REMOTE_FILE_ROOT or defaults to the remote user's home directory.</p>';
+    $("#file-go").addEventListener("click",()=>{state.filePath=$("#file-path").value;loadFiles();});
+    $("#file-path").addEventListener("keydown",e=>{if(e.key==="Enter"){state.filePath=e.target.value;loadFiles();}});
+    $("#file-up").addEventListener("click",()=>{const p=state.filePath.replace(/\/$/,"").split("/");p.pop();state.filePath=p.join("/")||".";loadFiles();});
+    $("#file-refresh").addEventListener("click",loadFiles);
+    $("#file-mkdir").addEventListener("click",makeFolder);
+    await loadFiles();
+  }
+  async function loadFiles(){
+    $("#file-results").innerHTML='<div class="empty">Loading directory…</div>';
+    try{const d=await api("/api/files?"+query({connection_id:active(),path:state.filePath}));state.filePath=d.path;$("#file-path").value=d.path;$("#file-current-path").textContent=d.path;
+      if(!d.items.length){$("#file-results").innerHTML=empty("Empty directory","There are no visible entries in this directory.");return;}
+      $("#file-results").innerHTML='<div class="file-list">'+d.items.map(x=>'<div class="file-row"><span>'+(x.is_dir?"📁":"▤")+'</span><div class="file-name"><button data-open-file="'+esc(x.path)+'" data-dir="'+(x.is_dir?"1":"0")+'">'+esc(x.name)+'</button></div><span class="file-meta">'+(x.is_dir?"Directory":formatBytes(x.size))+'</span><div class="table-actions">'+(x.is_dir?'':'<button class="button button-xs" data-edit-file="'+esc(x.path)+'">Edit</button><button class="button button-xs button-danger" data-delete-file="'+esc(x.path)+'">Delete</button>')+'</div></div>').join("")+'</div>';
+      $("#file-results").querySelectorAll("[data-open-file]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.dir==="1"){state.filePath=b.dataset.openFile;loadFiles();}else openEditor(b.dataset.openFile);}));
+      $("#file-results").querySelectorAll("[data-edit-file]").forEach(b=>b.addEventListener("click",()=>openEditor(b.dataset.editFile)));
+      $("#file-results").querySelectorAll("[data-delete-file]").forEach(b=>b.addEventListener("click",()=>deleteFile(b.dataset.deleteFile)));
+    }catch(e){$("#file-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  function formatBytes(n){if(!n)return"0 B";const u=["B","KB","MB","GB"];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),3);return (n/Math.pow(1024,i)).toFixed(i?1:0)+" "+u[i];}
+  async function openEditor(path){try{const d=await api("/api/files/read?"+query({connection_id:active(),path}));state.editingPath=d.path;$("#editor-title").textContent=d.path;$("#editor-content").value=d.content;$("#editor-dialog").showModal();}catch(e){toast(e.message,true);}}
+  $("#editor-form").addEventListener("submit",async e=>{e.preventDefault();if(!confirm("Save changes to "+state.editingPath+" on the remote host?"))return;try{await api("/api/files/write?"+query({connection_id:active()}),{method:"POST",body:{path:state.editingPath,content:$("#editor-content").value}});$("#editor-dialog").close();toast("Remote file saved.");await loadFiles();}catch(err){toast(err.message,true);}});
+  async function deleteFile(path){if(!confirm("Permanently delete remote file "+path+"?"))return;try{await api("/api/files/delete?"+query({connection_id:active(),confirm:"true"}),{method:"POST",body:{path}});toast("File deleted.");await loadFiles();}catch(e){toast(e.message,true);}}
+  async function makeFolder(){const name=prompt("New folder name:");if(!name)return;const path=(state.filePath.replace(/\/$/,"")+"/"+name).replace(/^\/\//,"/");try{await api("/api/files/mkdir?"+query({connection_id:active()}),{method:"POST",body:{path}});toast("Folder created.");await loadFiles();}catch(e){toast(e.message,true);}}
+  async function renderTerminal(){
+    if(!requireHost()){content.innerHTML=heading("Terminal","Connect to a host first.")+empty("No host connected","Terminal commands run on the selected remote machine.");return;}
+    let settings={};try{settings=await api("/api/settings");}catch(e){}
+    content.innerHTML=heading("Remote terminal","Run a command on the active SSH host. Each execution is audited.")+
+      (settings.remote_shell_enabled?'':'<div class="notice">Remote shell is disabled by default. Set <code>KUBEDOCK_WEB_ALLOW_SHELL=1</code> in the server environment and restart the web service to enable it.</div>')+
+      '<section class="panel"><div class="panel-head"><div><h2>Command runner</h2><p>Commands execute with the SSH user's remote permissions.</p></div><span class="status warn">Privileged capability</span></div><form id="terminal-form"><label>Command<textarea id="terminal-command" rows="4" placeholder="kubectl get pods -A" '+(settings.remote_shell_enabled?'':'disabled')+'></textarea></label><div class="dialog-actions"><button class="button button-primary" '+(settings.remote_shell_enabled?'':'disabled')+'>Run command</button></div></form></section><section class="panel"><div class="panel-head"><h2>Command output</h2><span class="small muted" id="terminal-status">No command executed</span></div><pre class="code-block" id="terminal-output">Output will appear here.</pre></section>';
+    $("#terminal-form").addEventListener("submit",async e=>{e.preventDefault();const command=$("#terminal-command").value.trim();if(!command)return;if(!confirm("Execute this command on the remote host?\n\n"+command))return;$("#terminal-status").textContent="Running…";try{const d=await api("/api/terminal/execute?"+query({connection_id:active(),command,confirm:"true"}),{method:"POST"});$("#terminal-output").textContent=d.stdout+(d.stderr?"\n"+d.stderr:"");$("#terminal-status").textContent="Exit code "+d.exit_code; }catch(err){$("#terminal-output").textContent=err.message;$("#terminal-status").textContent="Failed";}});
+  }
+  async function renderOps(){
+    if(!requireHost()){content.innerHTML=heading("Ops Mind","Read-only evidence collection from a remote host.")+empty("No host connected","Connect to a host to collect operational evidence.");return;}
+    content.innerHTML=heading("Ops Mind","Collect infrastructure evidence without making changes.",'<button class="button button-primary" id="collect-evidence">Collect evidence</button>')+
+      '<div class="notice info">This standalone runtime currently provides read-only evidence collection and an operation audit trail. It does not claim to run an AI diagnosis or execute remediation.</div><section class="panel"><div class="panel-head"><div><h2>Evidence snapshot</h2><p id="evidence-time">No snapshot collected</p></div></div><div id="evidence-results">'+empty("Ready","Select Collect evidence to query the host.")+'</div></section><section class="panel"><div class="panel-head"><div><h2>Recent operations</h2><p>Action metadata only; credentials and command output are excluded.</p></div><button class="button button-xs" id="audit-refresh">Refresh</button></div><div id="audit-results"></div></section>';
+    $("#collect-evidence").addEventListener("click",collectEvidence);$("#audit-refresh").addEventListener("click",loadAudit);await loadAudit();
+  }
+  async function collectEvidence(){
+    $("#evidence-results").innerHTML='<div class="empty">Collecting read-only evidence…</div>';
+    try{const d=await api("/api/ops-mind/snapshot?"+query({connection_id:active()}));$("#evidence-time").textContent="Collected "+new Date(d.collected_at*1000).toLocaleString()+" · "+d.mode;$("#evidence-results").innerHTML='<div class="evidence-grid">'+Object.entries(d.evidence).map(([key,v])=>'<article class="evidence-card"><h3>'+esc(key.replaceAll("_"," "))+' <span class="status '+(v.status==="collected"?"good":"warn")+'">'+esc(v.status)+'</span></h3><pre>'+esc(v.output||v.reason||"No output")+'</pre></article>').join("")+'</div>';}catch(e){$("#evidence-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function loadAudit(){
+    try{const d=await api("/api/operations?limit=100");const items=d.items||[];$("#audit-results").innerHTML=items.length?'<div class="table-wrap"><table><thead><tr><th>Time</th><th>Category</th><th>Action</th><th>Target</th><th>Status</th></tr></thead><tbody>'+items.map(x=>'<tr><td>'+esc(x.timestamp)+'</td><td>'+esc(x.category)+'</td><td>'+esc(x.action)+'</td><td>'+esc(x.target)+'</td><td><span class="status '+(x.status==="succeeded"?"good":"bad")+'">'+esc(x.status)+'</span></td></tr>').join("")+'</tbody></table></div>':empty("No operations recorded","Confirmed actions will appear here.");}catch(e){$("#audit-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function renderSettings(){
+    let d={};try{d=await api("/api/settings");}catch(e){}
+    content.innerHTML=heading("Settings","Runtime configuration and security posture.")+
+      '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Access token</strong><small>Browser token stored in session storage</small></div><button class="button button-xs" id="change-token">Change</button></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.remote_shell_enabled?"warn":"good")+'">'+(d.remote_shell_enabled?"Enabled":"Disabled")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser's persistent storage.</div><button class="button button-danger" id="logout">Clear browser access token</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user's KubeDock data directory.</p>';
+    $("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
+    $("#logout").addEventListener("click",()=>{state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
+  }
+  function openConnect(){if(!state.token){$("#token-dialog").showModal();return;}$("#connect-dialog").showModal();}
+  async function disconnect(id){if(!confirm("Disconnect this SSH session?"))return;try{await api("/api/connections/"+encodeURIComponent(id),{method:"DELETE"});if(state.active===id)state.active="";toast("SSH session disconnected.");await render();}catch(e){toast(e.message,true);}}
+  $("#connect-form").addEventListener("submit",async e=>{
+    e.preventDefault();const form=new FormData(e.currentTarget);const key=form.get("auth_type")==="key";
+    const body={host:form.get("host"),port:Number(form.get("port")),username:form.get("username")};
+    if(key){body.private_key=form.get("private_key");body.passphrase=form.get("passphrase")||null;}else body.password=form.get("password");
+    $("#connect-submit").disabled=true;$("#connect-submit").textContent="Connecting…";
+    try{const d=await api("/api/connections",{method:"POST",body});state.active=d.id;$("#connect-dialog").close();e.currentTarget.reset();$("#connect-form [name=port]").value="22";toast("Connected to "+d.host);await render();}
+    catch(err){toast(err.message,true);}finally{$("#connect-submit").disabled=false;$("#connect-submit").textContent="Establish SSH session";$("#connect-form [name=password]").value="";$("#connect-form [name=private_key]").value="";$("#connect-form [name=passphrase]").value="";}
+  });
+  $("#auth-type").addEventListener("change",e=>{const key=e.target.value==="key";$("#password-field").classList.toggle("hidden",key);$("#key-field").classList.toggle("hidden",!key);$("#passphrase-field").classList.toggle("hidden",!key);});
+  $("#token-form").addEventListener("submit",async e=>{e.preventDefault();const token=$("#token-input").value.trim();if(!token)return;state.token=token;try{await api("/api/connections");sessionStorage.setItem("kubedock_token",token);$("#token-dialog").close();$("#token-input").value="";toast("Access token verified.");await render();}catch(err){state.token="";toast(err.message,true);}});
+  $("#token-button").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
+  $("#quick-connect").addEventListener("click",openConnect);
+  $("#navigation").addEventListener("click",e=>{const a=e.target.closest("[data-page]");if(!a)return;e.preventDefault();history.replaceState(null,"","#"+a.dataset.page);setPage(a.dataset.page);});
+  $("#active-connection").addEventListener("change",e=>{state.active=e.target.value;render();});
+  content.addEventListener("click",e=>{if(e.target.id==="open-token")$("#token-dialog").showModal();const link=e.target.closest(".module-link");if(link){const p=link.getAttribute("href").slice(1);setPage(p);}});
+  $("#connect-dialog").addEventListener("click",e=>{if(e.target===e.currentTarget)e.currentTarget.close();});
+  const initial=location.hash.replace("#","");if(pageTitle[initial])state.page=initial;
+  setPage(state.page);
+  if(!state.token)$("#token-dialog").showModal();
+})();
