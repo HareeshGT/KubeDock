@@ -1,4 +1,5 @@
 """Unit tests for the standalone web runtime's safety primitives."""
+import os
 import posixpath
 import sys
 import unittest
@@ -150,6 +151,54 @@ class WebAPIRoleTests(unittest.TestCase):
             with TestClient(app, base_url="https://testserver") as client:
                 response = client.get("/api/settings", headers={"Authorization": "Bearer " + "b" * 48})
                 self.assertEqual(response.status_code, 401)
+
+
+class WebPortalStaticTests(unittest.TestCase):
+    def test_browser_application_and_assets_are_served(self):
+        with TestClient(app, base_url="https://testserver") as client:
+            page = client.get("/")
+            script = client.get("/assets/app.js")
+            stylesheet = client.get("/assets/style.css")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("KubeDock", page.text)
+            self.assertEqual(script.status_code, 200)
+            self.assertIn("renderKubernetes", script.text)
+            self.assertEqual(stylesheet.status_code, 200)
+
+
+class ServerSideConfirmationTests(unittest.TestCase):
+    def test_file_mutations_require_server_side_confirmation(self):
+        token = "f" * 48
+        users = {"admin": {"token": token, "role": "admin"}}
+        headers = {"Authorization": "Bearer " + token}
+        requests = [
+            ("/api/files/write?connection_id=missing", {"path": "/tmp/file", "content": "x"}),
+            ("/api/files/upload?connection_id=missing", {"path": "/tmp/file", "content_base64": ""}),
+            ("/api/files/mkdir?connection_id=missing", {"path": "/tmp/folder"}),
+            ("/api/files/delete?connection_id=missing", {"path": "/tmp/file"}),
+            ("/api/files/rename?connection_id=missing", {"source": "/tmp/a", "destination": "/tmp/b"}),
+        ]
+        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
+            with TestClient(app, base_url="https://testserver") as client:
+                for url, body in requests:
+                    with self.subTest(url=url):
+                        response = client.post(url, headers=headers, json=body)
+                        self.assertEqual(response.status_code, 400)
+                        self.assertIn("confirmation", response.json()["detail"].lower())
+
+    def test_terminal_command_is_post_body_and_requires_confirmation(self):
+        token = "t" * 48
+        users = {"admin": {"token": token, "role": "admin"}}
+        headers = {"Authorization": "Bearer " + token}
+        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""), patch.dict(os.environ, {"KUBEDOCK_WEB_ALLOW_SHELL": "1"}):
+            with TestClient(app, base_url="https://testserver") as client:
+                response = client.post(
+                    "/api/terminal/execute?connection_id=missing",
+                    headers=headers,
+                    json={"command": "id"},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("confirmation", response.json()["detail"].lower())
 
 
 class SSHRuntimeTests(unittest.TestCase):
