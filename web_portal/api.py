@@ -1427,13 +1427,21 @@ def kubernetes_apply(connection_id: str, payload: KubernetesApplyRequest, contex
     encoded = json.dumps(manifest).encode("utf-8")
     if len(encoded) > 1_000_000:
         raise HTTPException(413, "Kubernetes manifest is limited to 1 MB")
-    command = "kubectl " + _kube_prefix(connection_id, context) + "apply -f -"
+    prefix = "kubectl " + _kube_prefix(connection_id, context)
+    target = f"{namespace}/{kind}/{name}"
     try:
-        result = runtime.execute(connection_id, command, timeout=120, input_data=encoded)
+        dry_run = runtime.execute(
+            connection_id, prefix + "apply --dry-run=server -f -",
+            timeout=120, input_data=encoded,
+        )
+        if dry_run["exit_code"] != 0:
+            _audit(connection_id, "kubernetes", "apply-dry-run", target, "failed", dry_run["exit_code"])
+            raise HTTPException(422, (dry_run["stderr"] or dry_run["stdout"]).strip()[:3000] or "Kubernetes server-side validation failed")
+        result = runtime.execute(connection_id, prefix + "apply -f -", timeout=120, input_data=encoded)
         status = "succeeded" if result["exit_code"] == 0 else "failed"
-        _audit(connection_id, "kubernetes", "apply", f"{namespace}/{kind}/{name}", status, None if status == "succeeded" else result["exit_code"])
+        _audit(connection_id, "kubernetes", "apply", target, status, None if status == "succeeded" else result["exit_code"])
         if result["exit_code"] != 0:
-            raise HTTPException(502, result["stderr"].strip() or result["stdout"].strip() or "kubectl apply failed")
+            raise HTTPException(502, (result["stderr"] or result["stdout"]).strip()[:3000] or "kubectl apply failed")
         return {"result": result["stdout"].strip(), "kind": kind, "name": name, "namespace": namespace}
     except NotConnected as exc:
         raise HTTPException(404, str(exc)) from exc
