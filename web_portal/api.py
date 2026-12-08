@@ -124,6 +124,11 @@ class KubernetesApplyYamlRequest(ConfirmRequest):
     manifest_yaml: str = Field(min_length=1, max_length=1_000_000)
 
 
+class KubernetesResourceDeleteRequest(ConfirmRequest):
+    namespace: str = Field(default="default", min_length=1, max_length=63)
+    confirm_target: str = Field(min_length=1, max_length=512)
+
+
 class KubernetesContextRequest(ConfirmRequest):
     context_name: str = Field(min_length=1, max_length=128)
     cluster: str = Field(min_length=1, max_length=128)
@@ -1286,6 +1291,35 @@ def docker_remove_image(connection_id: str, payload: DockerImageRequest):
         return {"result": output.strip()}
     except HTTPException as exc:
         _audit(connection_id, "docker", "remove-image", image, "failed", exc.status_code)
+        raise
+
+
+@router.delete("/kubernetes/resources/{resource}/{name}", dependencies=[Depends(_require_operator)])
+def delete_kubernetes_resource(resource: str, name: str, connection_id: str,
+                               payload: KubernetesResourceDeleteRequest, context: str | None = None):
+    allowed = {
+        "pods", "deployments", "services", "configmaps", "secrets", "jobs", "cronjobs",
+        "ingresses", "statefulsets", "daemonsets", "persistentvolumeclaims",
+        "networkpolicies", "horizontalpodautoscalers", "poddisruptionbudgets",
+        "replicasets", "serviceaccounts", "roles", "rolebindings",
+    }
+    resource = resource.strip().lower()
+    if resource not in allowed:
+        raise HTTPException(400, "Resource type is not supported for deletion")
+    name, namespace = _resource_name(name), _ensure_mutable_namespace(payload.namespace)
+    target = f"{namespace}/{resource}/{name}"
+    if not payload.confirm or payload.confirm_target != target:
+        raise HTTPException(409, "Confirm the exact Kubernetes resource target")
+    command = (
+        f"kubectl {_kube_prefix(connection_id, context)}-n {shlex.quote(namespace)} "
+        f"delete {shlex.quote(resource)} {shlex.quote(name)} --wait=false"
+    )
+    try:
+        output = _run(connection_id, command, timeout=60)
+        _audit(connection_id, "kubernetes", "delete-resource", target, "succeeded")
+        return {"ok": True, "target": target, "output": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "kubernetes", "delete-resource", target, "failed", exc.status_code)
         raise
 
 
