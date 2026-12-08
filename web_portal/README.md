@@ -26,7 +26,7 @@ uvicorn web_portal.app:app --host 0.0.0.0 --port 8765 \
   --ssl-keyfile /path/to/private-key.pem
 ```
 
-A reverse proxy is also suitable when it terminates TLS and forwards the request scheme correctly to the ASGI server. Do not expose the service over plain HTTP on a LAN or public network.
+A reverse proxy is also suitable when it terminates TLS and forwards the request scheme correctly. Configure Uvicorn `--proxy-headers --forwarded-allow-ips` to trust only the exact proxy IP addresses; do not trust arbitrary forwarded headers. Do not expose the service over plain HTTP on a LAN or public network.
 
 ## Container deployment
 
@@ -91,12 +91,12 @@ Arbitrary remote shell execution is deliberately disabled by default. Enabling i
 ## Implemented browser workflows
 
 - **Overview:** live SSH sessions, host name, CPU count, uptime, memory and disk evidence.
-- **Compute & SSH:** establish/disconnect multiple in-memory SSH sessions and inspect host metrics.
-- **Kubernetes:** query, inspect, register and delete kubeconfig contexts (admin-only for shared config changes); query pods, deployments, services, nodes, namespaces, events, ingresses, StatefulSets and DaemonSets; view pod logs; scale, restart and delete deployments; delete pods; execute commands in pods; apply supported namespaced JSON manifests with explicit confirmation. Mutations to protected system namespaces are blocked.
+- **Compute & SSH:** establish/disconnect multiple in-memory SSH sessions; inspect cross-platform host metrics, processes, services, ports, network, logs, packages and disks; terminate a process or manage services with confirmation; schedule administrator-only reboot/shutdown after exact-host confirmation.
+- **Kubernetes:** query, inspect, register and delete kubeconfig contexts (admin-only for shared config changes); query pods, deployments, services, nodes, namespaces, events, ingresses, StatefulSets and DaemonSets; view pod logs; scale, restart and delete deployments; delete pods and supported namespaced resources; execute commands in pods; apply supported multi-document namespaced JSON/YAML manifests after server-side dry-run validation. Mutations to protected system namespaces are blocked.
 - **Docker:** list containers, images, volumes and networks; inspect containers and view logs; create stopped containers; execute commands in containers; build, pull and remove images; start, stop, restart and remove containers; manage Compose projects; remove volumes/networks with explicit confirmation; inspect live Docker stats.
 - **Remote files:** browse/search within the configured root, open/edit UTF-8 files up to 2 MB, upload/download files up to 8 MB, rename files, create folders and delete individual files with confirmation. Directory deletion is disabled. Existing symlinks are resolved and checked against the configured root.
 - **Terminal:** opt-in interactive SSH shell streaming over an authenticated WebSocket plus a confirmed one-shot command runner. Both require an administrator token and explicit server-side shell enablement; actions are audited.
-- **Ops Mind:** collect read-only host, Kubernetes and Docker evidence; optionally submit that evidence and an investigation question to a server-configured OpenAI-compatible provider; view the local operation audit trail. AI output is advisory and never executes remediation.
+- **Ops Mind:** collect read-only host, Kubernetes and Docker evidence; optionally submit that evidence and an investigation question to a server-configured OpenAI-compatible provider; view the username-attributed local operation audit trail. AI output is advisory and never executes remediation.
 - **Settings:** view the runtime's active security/configuration posture and select a per-user synchronized Midnight, Cyberpunk Neon or Rose Gold theme and persist the preferred Kubernetes context.
 
 ## API
@@ -109,6 +109,6 @@ Direct runtime dependencies are FastAPI (MIT), Pydantic (MIT), PyYAML (MIT), Uvi
 
 ## Current limitations — do not treat this as desktop feature parity
 
-This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, cluster-wide Kubernetes operations and additional resource-specific mutations beyond the supported namespaced manifest set, full terminal emulator features such as terminal resize/ANSI rendering, SSO/identity-provider integration, per-resource authorization scopes, browser end-to-end tests have not been migrated. Theme and preferred context are stored per user in the local SQLite preferences database. The multi-user mode uses static role tokens rather than a full identity provider or user lifecycle. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
+This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, cluster-wide Kubernetes operations and additional resource-specific mutations beyond the supported namespaced manifest set, full terminal emulator features such as terminal resize/ANSI rendering, SSO/identity-provider integration, per-resource authorization scopes, browser end-to-end tests have not been added. Theme and preferred context are stored per user in the local SQLite preferences database. The multi-user mode uses static role tokens rather than a full identity provider or user lifecycle. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
 
 No existing desktop files are modified by this web portal work. The existing embedded Web App remains available through the desktop application as before.
