@@ -405,7 +405,7 @@ def delete_file(connection_id: str, payload: FilePathRequest, confirm: bool = Fa
         raise HTTPException(400, "Explicit confirmation is required")
     connection, sftp = runtime.sftp(connection_id)
     try:
-        target = safe_remote_path(payload.path, _remote_root(connection_id, sftp))
+        target = _safe_sftp_path(sftp, payload.path, _remote_root(connection_id, sftp))
         info = sftp.stat(target)
         if info.st_mode & 0o040000:
             raise HTTPException(400, "Directory deletion is disabled in the web file manager")
@@ -448,7 +448,7 @@ def terminal_execute(connection_id: str, command: str, confirm: bool = False):
         raise HTTPException(400, "Explicit confirmation is required before running a shell command")
     try:
         result = runtime.execute(connection_id, command, timeout=60)
-        _audit(connection_id, "terminal", "execute", command[:512], "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
+        _audit(connection_id, "terminal", "execute", "interactive shell command", "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
         return result
     except NotConnected as exc:
         raise HTTPException(404, str(exc)) from exc
