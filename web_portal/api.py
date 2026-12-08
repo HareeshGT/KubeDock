@@ -91,6 +91,26 @@ class DockerExecRequest(ConfirmRequest):
     command: str = Field(min_length=1, max_length=16000)
 
 
+class DockerCreateRequest(ConfirmRequest):
+    confirm_target: str = Field(min_length=1, max_length=256)
+    image: str = Field(min_length=1, max_length=256)
+    name: str | None = Field(default=None, max_length=128)
+    ports: list[str] = Field(default_factory=list, max_length=50)
+    environment: dict[str, str] = Field(default_factory=dict, max_length=100)
+
+
+class DockerResourceRemoveRequest(ConfirmRequest):
+    kind: str
+    identifier: str
+    confirm_target: str
+
+
+class DockerComposeActionRequest(ConfirmRequest):
+    project: str
+    action: str
+    confirm_target: str
+
+
 class DockerBuildRequest(ConfirmRequest):
     image: str = Field(min_length=1, max_length=256)
     context_path: str = Field(min_length=1, max_length=4096)
@@ -605,6 +625,118 @@ def docker_containers(connection_id: str, all: bool = True):
         except json.JSONDecodeError:
             continue
     return {"items": items}
+
+
+@router.post("/docker/containers/create", dependencies=[Depends(_require_operator)])
+def docker_create_container(connection_id: str, payload: DockerCreateRequest):
+    image = payload.image.strip()
+    name = (payload.name or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}", image):
+        raise HTTPException(400, "Invalid Docker image reference")
+    if payload.confirm_target != image:
+        raise HTTPException(409, "Confirm the exact Docker image reference")
+    if name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
+        raise HTTPException(400, "Invalid Docker container name")
+    args = ["docker", "create"]
+    if name:
+        args += ["--name", name]
+    for mapping in payload.ports:
+        match = re.fullmatch(r"([0-9]{1,5}):([0-9]{1,5})", mapping)
+        if not match or not all(1 <= int(part) <= 65535 for part in match.groups()):
+            raise HTTPException(400, "Port mappings must use local:container numeric ports")
+        args += ["-p", mapping]
+    for key, value in payload.environment.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key):
+            raise HTTPException(400, "Invalid environment variable name")
+        if len(value) > 4096 or "\\x00" in value:
+            raise HTTPException(400, "Environment values are limited to 4096 characters")
+        args += ["-e", key + "=" + value]
+    args.append(image)
+    command = " ".join(shlex.quote(arg) for arg in args)
+    try:
+        result = runtime.execute(connection_id, command, timeout=60)
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "docker", "create-container", name or image, status, None if status == "succeeded" else result["exit_code"])
+        if status == "failed":
+            detail = "Docker container creation failed; environment values were suppressed." if payload.environment else result["stderr"].strip()[:1000]
+            raise HTTPException(502, detail or "Docker container creation failed")
+        return {"ok": True, "name": name or None, "image": image,
+                "container_id": result["stdout"].strip().splitlines()[0] if result["stdout"].strip() else None}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+
+
+@router.post("/docker/resources/remove", dependencies=[Depends(_require_operator)])
+def docker_remove_resource(connection_id: str, payload: DockerResourceRemoveRequest):
+    kind = payload.kind.strip().lower()
+    identifier = payload.identifier.strip()
+    if kind not in {"images", "volumes", "networks"}:
+        raise HTTPException(400, "Only image, volume and network removal is supported")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,255}", identifier):
+        raise HTTPException(400, "Invalid Docker resource identifier")
+    target = f"{kind}/{identifier}"
+    if payload.confirm_target != target:
+        raise HTTPException(409, "Confirm the exact Docker resource target")
+    subcommand = {"images": "image rm", "volumes": "volume rm", "networks": "network rm"}[kind]
+    try:
+        output = _run(connection_id, f"docker {subcommand} {shlex.quote(identifier)}", timeout=60)
+        _audit(connection_id, "docker", "remove-" + kind, target, "succeeded")
+        return {"ok": True, "target": target, "output": output.strip()}
+    except HTTPException as exc:
+        _audit(connection_id, "docker", "remove-" + kind, target, "failed", exc.status_code)
+        raise
+
+
+@router.get("/docker/compose", dependencies=[Depends(_require_token)])
+def docker_compose_projects(connection_id: str):
+    output = _run(connection_id, "docker compose ls --format json", timeout=30)
+    try:
+        projects = json.loads(output or "[]")
+        if not isinstance(projects, list):
+            raise ValueError("Expected a JSON array")
+        return {"items": projects}
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(502, "Docker Compose returned invalid project data") from exc
+
+
+@router.post("/docker/compose/action", dependencies=[Depends(_require_operator)])
+def docker_compose_action(connection_id: str, payload: DockerComposeActionRequest):
+    project = payload.project.strip()
+    action = payload.action.strip().lower()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", project):
+        raise HTTPException(400, "Invalid Compose project name")
+    if action not in {"start", "stop", "restart", "up", "down"}:
+        raise HTTPException(400, "Unsupported Compose action")
+    if payload.confirm_target != project:
+        raise HTTPException(409, "Confirm the exact Compose project name")
+    projects = json.loads(_run(connection_id, "docker compose ls --format json", timeout=30) or "[]")
+    match = next((item for item in projects if str(item.get("Name") or item.get("Project") or "") == project), None)
+    if not match:
+        raise HTTPException(404, "Compose project was not found")
+    config_files = match.get("ConfigFiles") or match.get("ConfigFile")
+    if isinstance(config_files, str):
+        config_files = [part.strip() for part in config_files.split(",") if part.strip()]
+    if not isinstance(config_files, list) or not config_files:
+        raise HTTPException(409, "Compose project has no discoverable configuration file")
+    args = ["docker", "compose", "-p", project]
+    for path in config_files:
+        if not isinstance(path, str) or not path.startswith("/") or "\\x00" in path:
+            raise HTTPException(400, "Compose configuration path is invalid")
+        args += ["-f", path]
+    args += ["up", "-d"] if action == "up" else ["down"] if action == "down" else [action]
+    try:
+        result = runtime.execute(connection_id, " ".join(shlex.quote(arg) for arg in args), timeout=120)
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "docker", "compose-" + action, project, status, None if status == "succeeded" else result["exit_code"])
+        if status == "failed":
+            raise HTTPException(502, result["stderr"].strip()[:1000] or "Compose action failed")
+        return {"ok": True, "project": project, "action": action, "output": result["stdout"].strip()}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
 
 
 @router.get("/docker/stats", dependencies=[Depends(_require_token)])
