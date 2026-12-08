@@ -1,4 +1,82 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090d17"><title>KubeDock — Infrastructure Control Plane</title><style>
-:root{color-scheme:dark;--bg:#090d17;--panel:#111a2a;--line:#26344a;--muted:#91a1b8;--text:#edf4ff;--cyan:#65e6d5;--violet:#a78bfa}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -10%,#18314b 0,transparent 45%),var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,sans-serif}.shell{display:grid;grid-template-columns:248px 1fr;min-height:100vh}.side{border-right:1px solid var(--line);padding:26px 18px;background:#0b1220d9}.brand{display:flex;align-items:center;gap:12px;font-size:19px;font-weight:750}.mark{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,var(--cyan),var(--violet));display:grid;place-items:center;color:#09111b;font-weight:900}.eyebrow{margin:34px 10px 10px;color:#687b96;font-size:10px;letter-spacing:1.6px;font-weight:800}.nav{display:grid;gap:5px}.nav a{padding:10px 12px;border-radius:9px;color:#9eacc1;text-decoration:none}.nav a.active{background:#1a2b40;color:#e8ffff;border:1px solid #284b5a}.nav a span{display:inline-block;width:25px;color:var(--cyan)}main{padding:34px clamp(20px,4vw,58px);max-width:1500px;width:100%;margin:auto}.top{display:flex;justify-content:space-between;align-items:center;gap:20px}.kicker{color:var(--cyan);font-size:11px;letter-spacing:1.8px;font-weight:800}.title{font-size:clamp(28px,4vw,42px);letter-spacing:-1.8px;margin:8px 0}.sub{color:var(--muted);margin:0}.pill{border:1px solid var(--line);border-radius:99px;padding:7px 12px;color:#a9bad0;font-size:12px}.hero{margin:30px 0 22px;padding:26px;border:1px solid #294459;border-radius:18px;background:linear-gradient(110deg,#122a38,#141b32 70%);display:flex;justify-content:space-between;gap:20px;align-items:center}.hero h2{font-size:20px;margin:0 0 6px}.hero p{color:#a6b8cb;margin:0;max-width:670px}.pulse{width:10px;height:10px;border-radius:50%;background:#e9b86a;box-shadow:0 0 18px #e9b86a;display:inline-block;margin-right:8px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.card{border:1px solid var(--line);background:linear-gradient(145deg,#121d2d,#0f1725);border-radius:15px;padding:18px;min-height:126px}.label{color:var(--muted);font-size:12px}.value{font-size:25px;font-weight:700;margin:12px 0 2px}.hint{color:#71849d;font-size:11px}.section{margin:30px 0 12px;display:flex;justify-content:space-between;align-items:center}.section h3{margin:0;font-size:16px}.modules{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.module{border:1px solid var(--line);background:#101a29;border-radius:14px;padding:18px}.module h4{margin:0 0 6px;font-size:14px}.module p{margin:0;color:var(--muted);font-size:12px}.tag{display:inline-block;margin-top:14px;padding:4px 8px;border-radius:6px;background:#1d293b;color:#aebed2;font-size:10px}footer{margin-top:36px;color:#63758e;font-size:11px;border-top:1px solid var(--line);padding-top:16px}@media(max-width:1000px){.grid{grid-template-columns:repeat(2,1fr)}.modules{grid-template-columns:repeat(2,1fr)}}@media(max-width:680px){.shell{grid-template-columns:1fr}.side{padding:15px 18px;border-right:0;border-bottom:1px solid var(--line)}.nav{display:flex;overflow:auto}.eyebrow{display:none}.nav a{white-space:nowrap}main{padding:24px 16px}.hero{align-items:flex-start;flex-direction:column}.modules{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}}
-</style></head><body><div class="shell"><aside class="side"><div class="brand"><div class="mark">K</div>KubeDock</div><div class="eyebrow">WORKSPACE</div><nav class="nav" aria-label="Primary navigation"><a class="active" href="#overview"><span>◈</span>Overview</a><a href="#kubernetes"><span>⌘</span>Kubernetes</a><a href="#docker"><span>▣</span>Docker</a><a href="#compute"><span>◫</span>Compute & SSH</a><a href="#files"><span>▤</span>File Manager</a><a href="#ops"><span>✳</span>Ops Mind</a><a href="#settings"><span>⚙</span>Settings</a></nav><div class="eyebrow">SYSTEM</div><div class="pill" id="runtime-state">Checking web runtime…</div></aside><main id="overview"><div class="top"><div><div class="kicker">INFRASTRUCTURE CONTROL PLANE</div><h1 class="title">Your infrastructure, unified.</h1><p class="sub">A browser-first workspace for cloud, containers, clusters and operations.</p></div><div class="pill">KubeDock Web · Preview</div></div><section class="hero"><div><h2><span class="pulse"></span>Web migration foundation</h2><p>This browser shell is isolated from the existing desktop application. Infrastructure actions will be enabled as their backend services are migrated to a headless, authenticated web runtime.</p></div><div class="pill" id="api-health">API · checking</div></section><section class="grid" aria-label="Infrastructure summary"><article class="card"><div class="label">Kubernetes clusters</div><div class="value">—</div><div class="hint">Awaiting cluster adapter</div></article><article class="card"><div class="label">Docker hosts</div><div class="value">—</div><div class="hint">Awaiting Docker adapter</div></article><article class="card"><div class="label">SSH connections</div><div class="value">—</div><div class="hint">Awaiting connection service</div></article><article class="card"><div class="label">Active investigations</div><div class="value">—</div><div class="hint">Awaiting Ops Mind adapter</div></article></section><div class="section"><h3>Workspace modules</h3><span class="label">Migration surface</span></div><section class="modules"><article class="module" id="kubernetes"><h4>Kubernetes</h4><p>Contexts, namespaces, workloads, services, storage, events, logs and guarded operations.</p><span class="tag">Adapter pending</span></article><article class="module" id="docker"><h4>Docker</h4><p>Containers, images, volumes, networks, logs, inspection and lifecycle actions.</p><span class="tag">Adapter pending</span></article><article class="module" id="compute"><h4>Compute & SSH</h4><p>Saved hosts, secure sessions, remote metrics, command execution and host inventory.</p><span class="tag">Adapter pending</span></article><article class="module" id="files"><h4>Remote file manager</h4><p>Browse, search, edit, upload and download files through scoped remote sessions.</p><span class="tag">Adapter pending</span></article><article class="module" id="ops"><h4>Ops Mind & AI</h4><p>Evidence-based investigations, provider settings, runbooks and human-approved remediation.</p><span class="tag">Adapter pending</span></article><article class="module" id="settings"><h4>Settings & access</h4><p>Accounts, sessions, themes, provider configuration and audit history.</p><span class="tag">Adapter pending</span></article></section><footer>Existing desktop modules and embedded Web App are not modified by this migration foundation.</footer></main></div><script>(async()=>{const s=document.getElementById("runtime-state"),h=document.getElementById("api-health");try{const r=await fetch("/api/health");if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();h.textContent="API · online";s.textContent=d.runtime_attached?"Runtime attached":"Web shell online · runtime not attached"}catch(e){h.textContent="API · unavailable";s.textContent="Backend unavailable"}})();</script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080d17">
+  <meta name="description" content="KubeDock browser-based infrastructure control plane">
+  <title>KubeDock — Infrastructure Control Plane</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview"><span class="brand-mark">K</span><span>KubeDock<small>CONTROL PLANE</small></span></a>
+      <div class="nav-label">WORKSPACE</div>
+      <nav id="navigation">
+        <a class="nav-link active" href="#overview" data-page="overview"><span>◈</span>Overview</a>
+        <a class="nav-link" href="#kubernetes" data-page="kubernetes"><span>⌘</span>Kubernetes</a>
+        <a class="nav-link" href="#docker" data-page="docker"><span>▣</span>Docker</a>
+        <a class="nav-link" href="#compute" data-page="compute"><span>⌁</span>Compute & SSH</a>
+        <a class="nav-link" href="#files" data-page="files"><span>▤</span>File Manager</a>
+        <a class="nav-link" href="#terminal" data-page="terminal"><span>$_</span>Terminal</a>
+        <a class="nav-link" href="#ops" data-page="ops"><span>✳</span>Ops Mind</a>
+        <a class="nav-link" href="#settings" data-page="settings"><span>⚙</span>Settings</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="connection-indicator"><i id="connection-dot"></i><span id="connection-label">No active host</span></div>
+        <button class="button button-quiet button-full" id="token-button">Access token</button>
+        <div class="version">KubeDock Web · Standalone</div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark">K</span>KubeDock</div>
+        <div class="breadcrumb"><span>WORKSPACE</span><b>/</b><strong id="page-name">Overview</strong></div>
+        <div class="top-actions">
+          <select id="active-connection" aria-label="Active SSH connection"><option value="">Select host</option></select>
+          <button class="button button-primary" id="quick-connect">＋ Connect host</button>
+        </div>
+      </header>
+      <section id="page-content" class="page-content" aria-live="polite"></section>
+      <div id="toast" class="toast" role="status"></div>
+    </main>
+  </div>
+
+  <dialog id="connect-dialog" class="dialog">
+    <form id="connect-form" method="dialog">
+      <div class="dialog-head"><div><span class="eyebrow">REMOTE ACCESS</span><h2>Connect to a host</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <p class="muted">Credentials are used only to establish this in-memory session. Unknown SSH host keys are rejected.</p>
+      <div class="form-grid">
+        <label>Hostname / IP<input name="host" required autocomplete="off" placeholder="192.168.1.20"></label>
+        <label>SSH port<input name="port" type="number" min="1" max="65535" value="22" required></label>
+        <label>Username<input name="username" required autocomplete="username" placeholder="ubuntu"></label>
+        <label>Authentication<select name="auth_type" id="auth-type"><option value="password">Password</option><option value="key">Private key</option></select></label>
+        <label class="wide" id="password-field">Password<input name="password" type="password" autocomplete="new-password"></label>
+        <label class="wide hidden" id="key-field">Private key (OpenSSH / PEM)<textarea name="private_key" rows="5" spellcheck="false"></textarea></label>
+        <label class="wide hidden" id="passphrase-field">Private key passphrase<input name="passphrase" type="password"></label>
+      </div>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button class="button button-primary" id="connect-submit" value="default">Establish SSH session</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="editor-dialog" class="dialog editor-dialog">
+    <form id="editor-form" method="dialog">
+      <div class="dialog-head"><div><span class="eyebrow">REMOTE FILE</span><h2 id="editor-title">Edit file</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <textarea id="editor-content" class="code-editor" spellcheck="false"></textarea>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Close</button><button class="button button-primary" id="editor-save">Save changes</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="token-dialog" class="dialog">
+    <form id="token-form" method="dialog">
+      <div class="dialog-head"><div><span class="eyebrow">SECURE ACCESS</span><h2>KubeDock access token</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <p class="muted">Enter the server-side <code>KUBEDOCK_WEB_TOKEN</code>. It is held in this browser tab's session storage only.</p>
+      <label>Bearer token<input id="token-input" type="password" autocomplete="off" required></label>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button class="button button-primary" id="token-save">Verify token</button></div>
+    </form>
+  </dialog>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
