@@ -482,7 +482,7 @@ def docker_images(connection_id: str):
     return {"items": items}
 
 
-@router.post("/docker/containers/{container_id}/{action}", dependencies=[Depends(_require_operator)])
+@router.post("/docker/containers/{container_id}/actions/{action}", dependencies=[Depends(_require_operator)])
 def docker_action(container_id: str, action: str, connection_id: str, payload: ConfirmRequest):
     if action not in {"start", "stop", "restart", "remove"}:
         raise HTTPException(404, "Unsupported Docker action")
