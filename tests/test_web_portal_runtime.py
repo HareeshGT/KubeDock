@@ -67,6 +67,7 @@ class WebPortalBoundaryTests(unittest.TestCase):
         self.assertIn("/api/system/service", paths)
         self.assertIn("/api/system/power", paths)
         self.assertIn("/api/terminal/execute", paths)
+        self.assertIn("/api/preferences", paths)
         self.assertIn("/api/terminal/ws", paths)
 
     def test_system_namespaces_are_protected_from_mutations(self):
