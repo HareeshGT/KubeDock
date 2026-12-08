@@ -109,7 +109,7 @@
     content.innerHTML = heading("Kubernetes","Live cluster inventory via kubectl on the active SSH host.") +
       '<div class="toolbar"><select id="kube-context"><option value="">Default context</option></select><select id="kube-resource"><option value="pods">Pods</option><option value="deployments">Deployments</option><option value="services">Services</option><option value="nodes">Nodes</option><option value="namespaces">Namespaces</option><option value="events">Events</option><option value="ingresses">Ingresses</option><option value="statefulsets">StatefulSets</option><option value="daemonsets">DaemonSets</option></select><input id="kube-namespace" placeholder="Namespace (blank = all)" /><button class="button" id="kube-apply">Apply JSON manifest</button><button class="button button-primary" id="kube-refresh">Load resources</button></div><section class="panel"><div class="panel-head"><div><h2 id="kube-title">Pods</h2><p id="kube-count">Choose a resource to query the cluster.</p></div><span class="status">Read-only inventory</span></div><div id="kube-results">' + empty("Ready to query","No cluster data is cached; click Load resources.") + '</div></section><section class="panel hidden" id="kube-log-panel"><div class="panel-head"><h2 id="kube-log-title">Pod logs</h2><button class="button button-xs" id="close-kube-logs">Close</button></div><pre class="code-block" id="kube-log-output"></pre></section>';
     $("#kube-refresh").addEventListener("click", loadKube);
-    $("#kube-apply").classList.toggle("hidden",state.role==="viewer");$("#kube-apply").addEventListener("click",applyKubeManifest);
+    $("#kube-apply").classList.toggle("hidden",state.role==="viewer");$("#kube-apply").addEventListener("click",applyKubeManifest);$("#kube-context-register").classList.toggle("hidden",state.role!=="admin");$("#kube-context-delete").classList.toggle("hidden",state.role!=="admin");$("#kube-context-inspect").addEventListener("click",inspectKubeContext);$("#kube-context-register").addEventListener("click",registerKubeContext);$("#kube-context-delete").addEventListener("click",deleteKubeContext);
     $("#kube-resource").addEventListener("change", loadKube);
     $("#kube-context").addEventListener("change", e => {state.kubeContext=e.target.value;loadKube();});
     await loadKubeContexts();
@@ -148,6 +148,23 @@
       $("#kube-results").querySelectorAll("[data-deployment-restart]").forEach(b=>b.addEventListener("click",()=>deploymentAction(b.dataset.deploymentRestart,b.dataset.ns,"restart")));
       $("#kube-results").querySelectorAll("[data-deployment-delete]").forEach(b=>b.addEventListener("click",()=>deploymentAction(b.dataset.deploymentDelete,b.dataset.ns,"delete")));
     } catch(e) { $("#kube-results").innerHTML = '<div class="notice">'+esc(e.message)+'</div>'; }
+  }
+  async function inspectKubeContext(){
+    const name=state.kubeContext;if(!name){toast("Select a context first.",true);return;}
+    try{const d=await api("/api/kubernetes/contexts/"+encodeURIComponent(name)+"?"+query({connection_id:active()}));toast(name+" · cluster "+(d.cluster||"—")+" · user "+(d.user||"—")+" · namespace "+(d.namespace||"default"));}catch(e){toast(e.message,true);}
+  }
+  async function registerKubeContext(){
+    const context_name=prompt("New context name:");if(!context_name)return;
+    const cluster=prompt("Existing kubeconfig cluster name:");if(!cluster)return;
+    const user=prompt("Existing kubeconfig user name:");if(!user)return;
+    const namespace=prompt("Default namespace:","default")||"default";
+    if(!confirm("Register context "+context_name+" using cluster "+cluster+" and user "+user+"? This changes the remote kubeconfig."))return;
+    try{await api("/api/kubernetes/contexts/register?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,context_name,cluster,user,namespace}});toast("Context registered.");await loadKube();}catch(e){toast(e.message,true);}
+  }
+  async function deleteKubeContext(){
+    const context_name=state.kubeContext;if(!context_name){toast("Select a context first.",true);return;}
+    if(prompt("Type the exact context name to delete:")!==context_name)return;
+    try{await api("/api/kubernetes/contexts/delete?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,context_name,confirm_target:context_name}});state.kubeContext="";toast("Context deleted.");await loadKube();}catch(e){toast(e.message,true);}
   }
   async function applyKubeManifest(){
     const raw=prompt("Paste a Kubernetes JSON manifest (namespaced resources only):");
