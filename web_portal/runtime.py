@@ -152,12 +152,18 @@ class SSHRuntime:
         with self._lock:
             items = list(self._connections.values())
         result = []
+        stale = []
         for item in items:
             try:
-                if item.client.get_transport() and item.client.get_transport().is_active():
+                transport = item.client.get_transport()
+                if transport and transport.is_active():
                     result.append(self.describe(item))
+                else:
+                    stale.append(item.id)
             except Exception:
-                continue
+                stale.append(item.id)
+        for connection_id in stale:
+            self.disconnect(connection_id)
         return result
 
     def disconnect(self, connection_id: str) -> None:
