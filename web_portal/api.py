@@ -557,14 +557,22 @@ def overview(connection_id: str):
 @router.get("/connections/{connection_id}/system", dependencies=[Depends(_require_token)])
 def system_info(connection_id: str):
     _connection(connection_id)
-    commands = {
-        "hostname": "hostname",
-        "platform": "uname -srmo",
-        "uptime": "uptime",
-        "cpu": "nproc",
-        "memory": "free -b",
-        "disk": "df -P -B1",
-    }
+    family = _remote_os_family(connection_id)
+    if family == "windows":
+        commands = {
+            "hostname": "hostname",
+            "platform": 'powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption"',
+            "uptime": 'powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime"',
+            "cpu": 'powershell -NoProfile -Command "(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum"',
+            "memory": 'powershell -NoProfile -Command "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory | Format-List"',
+            "disk": 'powershell -NoProfile -Command "Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | Format-Table -AutoSize"',
+        }
+    elif family == "macos":
+        commands = {"hostname": "hostname", "platform": "uname -sr", "uptime": "uptime",
+                    "cpu": "sysctl -n hw.ncpu", "memory": "vm_stat", "disk": "df -P"}
+    else:
+        commands = {"hostname": "hostname", "platform": "uname -srmo", "uptime": "uptime",
+                    "cpu": "nproc", "memory": "free -b", "disk": "df -P -B1"}
     result = {}
     for key, command in commands.items():
         try:
