@@ -120,6 +120,10 @@ class KubernetesApplyRequest(ConfirmRequest):
     manifest: dict[str, Any]
 
 
+class KubernetesApplyYamlRequest(ConfirmRequest):
+    manifest_yaml: str = Field(min_length=1, max_length=1_000_000)
+
+
 class KubernetesContextRequest(ConfirmRequest):
     context_name: str = Field(min_length=1, max_length=128)
     cluster: str = Field(min_length=1, max_length=128)
@@ -1353,6 +1357,62 @@ def kubernetes_apply(connection_id: str, payload: KubernetesApplyRequest, contex
         if result["exit_code"] != 0:
             raise HTTPException(502, result["stderr"].strip() or result["stdout"].strip() or "kubectl apply failed")
         return {"result": result["stdout"].strip(), "kind": kind, "name": name, "namespace": namespace}
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+
+
+@router.post("/kubernetes/apply-yaml", dependencies=[Depends(_require_operator)])
+def kubernetes_apply_yaml(connection_id: str, payload: KubernetesApplyYamlRequest, context: str | None = None):
+    if not payload.confirm:
+        raise HTTPException(400, "Explicit confirmation is required")
+    try:
+        documents = list(yaml.safe_load_all(payload.manifest_yaml))
+    except yaml.YAMLError as exc:
+        raise HTTPException(400, "Invalid Kubernetes YAML manifest") from exc
+    if not documents or len(documents) > 50:
+        raise HTTPException(400, "A manifest must contain between 1 and 50 resources")
+    allowed_kinds = {
+        "Pod", "Deployment", "StatefulSet", "DaemonSet", "Service", "Ingress",
+        "ConfigMap", "Secret", "Job", "CronJob", "ServiceAccount", "Role",
+        "RoleBinding", "PersistentVolumeClaim", "NetworkPolicy",
+        "HorizontalPodAutoscaler", "PodDisruptionBudget",
+    }
+    targets = []
+    for document in documents:
+        if not isinstance(document, dict):
+            raise HTTPException(400, "Each YAML document must be a Kubernetes object")
+        kind = str(document.get("kind", ""))
+        api_version = str(document.get("apiVersion", ""))
+        metadata = document.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            raise HTTPException(400, "Kubernetes manifest metadata must be an object")
+        name = str(metadata.get("name", ""))
+        namespace = _ensure_mutable_namespace(str(metadata.get("namespace", "default")))
+        if not api_version or kind not in allowed_kinds or not _NAME_RE.fullmatch(name):
+            raise HTTPException(400, "Only supported namespaced Kubernetes resources with valid names are accepted")
+        metadata["namespace"] = namespace
+        document["metadata"] = metadata
+        targets.append(f"{namespace}/{kind}/{name}")
+    command = "kubectl " + _kube_prefix(connection_id, context) + "apply --dry-run=server -f -"
+    try:
+        dry_run = runtime.execute(connection_id, command, timeout=120, input_data=payload.manifest_yaml.encode("utf-8"))
+        if dry_run["exit_code"] != 0:
+            _audit(connection_id, "kubernetes", "apply-yaml-dry-run", ",".join(targets), "failed", dry_run["exit_code"])
+            raise HTTPException(422, (dry_run["stderr"] or dry_run["stdout"]).strip()[:3000] or "Kubernetes server-side validation failed")
+        encoded = yaml.safe_dump_all(documents, sort_keys=False).encode("utf-8")
+        result = runtime.execute(
+            connection_id,
+            "kubectl " + _kube_prefix(connection_id, context) + "apply -f -",
+            timeout=120,
+            input_data=encoded,
+        )
+        status = "succeeded" if result["exit_code"] == 0 else "failed"
+        _audit(connection_id, "kubernetes", "apply-yaml", ",".join(targets), status, None if status == "succeeded" else result["exit_code"])
+        if status == "failed":
+            raise HTTPException(502, (result["stderr"] or result["stdout"]).strip()[:3000] or "kubectl apply failed")
+        return {"ok": True, "resources": targets, "output": result["stdout"].strip()}
     except NotConnected as exc:
         raise HTTPException(404, str(exc)) from exc
     except TimeoutError as exc:
