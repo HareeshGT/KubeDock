@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: standalone-web-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   standalone-web:
     runs-on: ubuntu-latest
