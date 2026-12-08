@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
 import hmac
 import ipaddress
 import json
@@ -28,6 +29,13 @@ from .runtime import (
 router = APIRouter(prefix="/api")
 runtime = SSHRuntime()
 _TOKEN = os.environ.get("KUBEDOCK_WEB_TOKEN", "")
+try:
+    _USER_TOKENS = json.loads(os.environ.get("KUBEDOCK_WEB_USERS", "{}"))
+except json.JSONDecodeError as exc:
+    raise RuntimeError("KUBEDOCK_WEB_USERS must be valid JSON") from exc
+if not isinstance(_USER_TOKENS, dict):
+    raise RuntimeError("KUBEDOCK_WEB_USERS must be a JSON object")
+_CURRENT_USER: ContextVar[str] = ContextVar("kubedock_web_user", default="single-admin")
 _AUDIT_DB = Path(os.environ.get(
     "KUBEDOCK_WEB_AUDIT_DB",
     str(Path.home() / ".kubedock" / "web_portal_audit.sqlite3"),
@@ -95,8 +103,40 @@ def _require_token(
     if request.url.scheme != "https" and not (peer and peer.is_loopback):
         raise HTTPException(403, "HTTPS is required for remote KubeDock access")
     scheme, _, supplied = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, _TOKEN):
+    if scheme.lower() != "bearer" or not supplied:
         raise HTTPException(401, "A valid KubeDock access token is required")
+    matched_user = None
+    matched_role = None
+    if _USER_TOKENS:
+        for username, config in _USER_TOKENS.items():
+            if not isinstance(config, dict):
+                continue
+            expected = str(config.get("token", ""))
+            role = str(config.get("role", "viewer")).lower()
+            if len(expected) >= 32 and hmac.compare_digest(supplied, expected):
+                matched_user, matched_role = str(username)[:128], role
+                break
+    elif len(_TOKEN) >= 32 and hmac.compare_digest(supplied, _TOKEN):
+        matched_user, matched_role = "single-admin", "admin"
+    if matched_user is None or matched_role not in {"admin", "operator", "viewer"}:
+        raise HTTPException(401, "A valid KubeDock access token is required")
+    request.state.username = matched_user
+    request.state.role = matched_role
+    _CURRENT_USER.set(matched_user)
+
+
+def _require_operator(
+    request: Request, _: None = Depends(_require_token)
+) -> None:
+    if getattr(request.state, "role", "viewer") not in {"admin", "operator"}:
+        raise HTTPException(403, "This action requires the operator role")
+
+
+def _require_admin(
+    request: Request, _: None = Depends(_require_token)
+) -> None:
+    if getattr(request.state, "role", "viewer") != "admin":
+        raise HTTPException(403, "This action requires the administrator role")
 
 
 def _audit(connection_id: str, category: str, action: str, target: str,
@@ -106,15 +146,18 @@ def _audit(connection_id: str, category: str, action: str, target: str,
         db.execute("""CREATE TABLE IF NOT EXISTS operations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-            connection_id TEXT NOT NULL, category TEXT NOT NULL,
+            connection_id TEXT NOT NULL, username TEXT NOT NULL DEFAULT 'single-admin', category TEXT NOT NULL,
             action TEXT NOT NULL, target TEXT NOT NULL,
             status TEXT NOT NULL, error_code INTEGER
         )""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(operations)")}
+        if "username" not in columns:
+            db.execute("ALTER TABLE operations ADD COLUMN username TEXT NOT NULL DEFAULT 'single-admin'")
         db.execute("""INSERT INTO operations
-            (connection_id, category, action, target, status, error_code)
-            VALUES (?, ?, ?, ?, ?, ?)""",
-            (connection_id[:64], category[:48], action[:64], target[:512],
-             status, error_code))
+            (connection_id, username, category, action, target, status, error_code)
+            VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (connection_id[:64], _CURRENT_USER.get()[:128], category[:48],
+             action[:64], target[:512], status, error_code))
         db.execute("DELETE FROM operations WHERE id NOT IN "
                    "(SELECT id FROM operations ORDER BY id DESC LIMIT 5000)")
         db.commit()
@@ -195,7 +238,7 @@ def _ensure_mutable_namespace(namespace: str) -> str:
 def health():
     return {
         "status": "ok", "application": "KubeDock Web",
-        "runtime": "standalone-ssh", "token_configured": bool(_TOKEN),
+        "runtime": "standalone-ssh", "token_configured": bool(_TOKEN) or bool(_USER_TOKENS),
         "active_connections": len(runtime.list()),
     }
 
@@ -205,7 +248,7 @@ def connections():
     return runtime.list()
 
 
-@router.post("/connections", dependencies=[Depends(_require_token)])
+@router.post("/connections", dependencies=[Depends(_require_operator)])
 def connect(payload: ConnectRequest):
     try:
         result = runtime.connect(**payload.model_dump(exclude_none=True))
@@ -215,7 +258,7 @@ def connect(payload: ConnectRequest):
         raise HTTPException(400, str(exc)[:500]) from exc
 
 
-@router.delete("/connections/{connection_id}", dependencies=[Depends(_require_token)])
+@router.delete("/connections/{connection_id}", dependencies=[Depends(_require_operator)])
 def disconnect(connection_id: str):
     _connection(connection_id)
     runtime.disconnect(connection_id)
@@ -304,7 +347,7 @@ def kubernetes_resources(connection_id: str, resource: str, namespace: str | Non
     return {"items": payload.get("items", []), "kind": payload.get("kind", resource)}
 
 
-@router.post("/kubernetes/deployments/{name}/scale", dependencies=[Depends(_require_token)])
+@router.post("/kubernetes/deployments/{name}/scale", dependencies=[Depends(_require_operator)])
 def scale_deployment(name: str, connection_id: str, payload: ScaleRequest, context: str | None = None):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
@@ -323,7 +366,7 @@ def scale_deployment(name: str, connection_id: str, payload: ScaleRequest, conte
         raise
 
 
-@router.post("/kubernetes/pods/{name}/delete", dependencies=[Depends(_require_token)])
+@router.post("/kubernetes/pods/{name}/delete", dependencies=[Depends(_require_operator)])
 def delete_pod(name: str, connection_id: str, namespace: str = "default", payload: ConfirmRequest = ConfirmRequest(), context: str | None = None):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
@@ -362,7 +405,7 @@ def docker_images(connection_id: str):
     return {"items": items}
 
 
-@router.post("/docker/containers/{container_id}/{action}", dependencies=[Depends(_require_token)])
+@router.post("/docker/containers/{container_id}/{action}", dependencies=[Depends(_require_operator)])
 def docker_action(container_id: str, action: str, connection_id: str, payload: ConfirmRequest):
     if action not in {"start", "stop", "restart", "remove"}:
         raise HTTPException(404, "Unsupported Docker action")
@@ -433,7 +476,7 @@ def read_file(connection_id: str, path: str):
         sftp.close()
 
 
-@router.post("/files/write", dependencies=[Depends(_require_token)])
+@router.post("/files/write", dependencies=[Depends(_require_operator)])
 def write_file(connection_id: str, payload: FileWriteRequest):
     _connection(connection_id)
     connection, sftp = runtime.sftp(connection_id)
@@ -452,7 +495,7 @@ def write_file(connection_id: str, payload: FileWriteRequest):
         sftp.close()
 
 
-@router.post("/files/upload", dependencies=[Depends(_require_token)])
+@router.post("/files/upload", dependencies=[Depends(_require_operator)])
 def upload_file(connection_id: str, payload: FileUploadRequest):
     try:
         data = base64.b64decode(payload.content_base64, validate=True)
@@ -532,7 +575,7 @@ def search_files(connection_id: str, q: str, path: str = "", limit: int = 100):
         sftp.close()
 
 
-@router.post("/files/mkdir", dependencies=[Depends(_require_token)])
+@router.post("/files/mkdir", dependencies=[Depends(_require_operator)])
 def make_directory(connection_id: str, payload: FilePathRequest):
     connection, sftp = runtime.sftp(connection_id)
     try:
@@ -546,7 +589,7 @@ def make_directory(connection_id: str, payload: FilePathRequest):
         sftp.close()
 
 
-@router.post("/files/delete", dependencies=[Depends(_require_token)])
+@router.post("/files/delete", dependencies=[Depends(_require_operator)])
 def delete_file(connection_id: str, payload: FilePathRequest, confirm: bool = False):
     if not confirm:
         raise HTTPException(400, "Explicit confirmation is required")
@@ -567,7 +610,7 @@ def delete_file(connection_id: str, payload: FilePathRequest, confirm: bool = Fa
         sftp.close()
 
 
-@router.post("/files/rename", dependencies=[Depends(_require_token)])
+@router.post("/files/rename", dependencies=[Depends(_require_operator)])
 def rename_file(connection_id: str, payload: RenameRequest, confirm: bool = False):
     if not confirm:
         raise HTTPException(400, "Explicit confirmation is required")
@@ -587,7 +630,7 @@ def rename_file(connection_id: str, payload: RenameRequest, confirm: bool = Fals
         sftp.close()
 
 
-@router.post("/terminal/execute", dependencies=[Depends(_require_token)])
+@router.post("/terminal/execute", dependencies=[Depends(_require_admin)])
 def terminal_execute(connection_id: str, command: str, confirm: bool = False):
     if os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() not in {"1", "true", "yes"}:
         raise HTTPException(403, "Remote shell is disabled. Set KUBEDOCK_WEB_ALLOW_SHELL=1 to enable it.")
@@ -609,7 +652,7 @@ def operations(limit: int = 100):
     with sqlite3.connect(_AUDIT_DB) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(
-            "SELECT id,timestamp,connection_id,category,action,target,status,error_code "
+            "SELECT id,timestamp,connection_id,username,category,action,target,status,error_code "
             "FROM operations ORDER BY id DESC LIMIT ?", (bounded,)
         ).fetchall()
     return {"items": [dict(row) for row in rows]}
@@ -627,7 +670,7 @@ def pod_logs(name: str, connection_id: str, namespace: str = "default", tail: in
     return {"name": name, "namespace": namespace, "logs": output}
 
 
-@router.post("/docker/images/pull", dependencies=[Depends(_require_token)])
+@router.post("/docker/images/pull", dependencies=[Depends(_require_operator)])
 def docker_pull_image(connection_id: str, payload: DockerImageRequest):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
@@ -643,7 +686,7 @@ def docker_pull_image(connection_id: str, payload: DockerImageRequest):
         raise
 
 
-@router.post("/docker/images/remove", dependencies=[Depends(_require_token)])
+@router.post("/docker/images/remove", dependencies=[Depends(_require_operator)])
 def docker_remove_image(connection_id: str, payload: DockerImageRequest):
     if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required")
@@ -659,7 +702,7 @@ def docker_remove_image(connection_id: str, payload: DockerImageRequest):
         raise
 
 
-@router.post("/kubernetes/deployments/{name}/restart", dependencies=[Depends(_require_token)])
+@router.post("/kubernetes/deployments/{name}/restart", dependencies=[Depends(_require_operator)])
 def restart_deployment(name: str, connection_id: str, payload: ConfirmRequest,
                        namespace: str = "default", context: str | None = None):
     if not payload.confirm:
@@ -678,7 +721,7 @@ def restart_deployment(name: str, connection_id: str, payload: ConfirmRequest,
         raise
 
 
-@router.post("/kubernetes/deployments/{name}/delete", dependencies=[Depends(_require_token)])
+@router.post("/kubernetes/deployments/{name}/delete", dependencies=[Depends(_require_operator)])
 def delete_deployment(name: str, connection_id: str, payload: ConfirmRequest,
                       namespace: str = "default", context: str | None = None):
     if not payload.confirm:
@@ -768,7 +811,7 @@ def ops_mind_snapshot(connection_id: str):
             "evidence": _collect_ops_evidence(connection_id)}
 
 
-@router.post("/ops-mind/analyze", dependencies=[Depends(_require_token)])
+@router.post("/ops-mind/analyze", dependencies=[Depends(_require_operator)])
 def ops_mind_analyze(connection_id: str, payload: AIQuestionRequest):
     """Ask a configured OpenAI-compatible provider to analyze collected evidence."""
     api_key = os.environ.get("KUBEDOCK_AI_API_KEY", "").strip()
@@ -829,6 +872,7 @@ def settings():
         "ssh_host_key_policy": "strict system known_hosts verification",
         "remote_transport": "HTTPS required for non-loopback clients",
         "ai_provider": (os.environ.get("KUBEDOCK_AI_MODEL", "not configured") if os.environ.get("KUBEDOCK_AI_API_KEY") else "not configured"),
+        "multi_user_access": bool(_USER_TOKENS),
     }
 
 
