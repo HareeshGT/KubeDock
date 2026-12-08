@@ -243,16 +243,51 @@
   async function dockerAction(id,action){if(!confirm(action.toUpperCase()+" container "+id+"? This changes the remote Docker host."))return;try{await api("/api/docker/containers/"+encodeURIComponent(id)+"/actions/"+action+"?"+query({connection_id:active()}),{method:"POST",body:{confirm:true}});toast("Docker "+action+" completed.");await loadDocker();}catch(e){toast(e.message,true);}}
   async function renderCompute(){
     content.innerHTML=heading("Compute & SSH","Manage live remote sessions and inspect host health.",'<button class="button button-primary" id="compute-connect">＋ Connect host</button>')+
-      '<div class="split"><section class="panel"><div class="panel-head"><div><h2>SSH sessions</h2><p>Credentials are not persisted by this web runtime.</p></div></div><div id="host-list"></div></section><section class="panel"><div class="panel-head"><div><h2>Host metrics</h2><p>Reported by remote Linux utilities.</p></div><button class="button button-xs" id="metrics-refresh">Refresh</button></div><div id="host-metrics">'+empty("Select a host","Host metrics appear here after connecting.")+'</div></section></div>';
+      '<div class="split"><section class="panel"><div class="panel-head"><div><h2>SSH sessions</h2><p>Credentials are not persisted by this web runtime.</p></div></div><div id="host-list"></div></section><section class="panel"><div class="panel-head"><div><h2>Host metrics</h2><p>Reported by remote Linux utilities.</p></div><button class="button button-xs" id="metrics-refresh">Refresh</button></div><div id="host-metrics">'+empty("Select a host","Host metrics appear here after connecting.")+'</div></section></div>'+
+      '<section class="panel"><div class="panel-head"><div><h2>System inspection</h2><p>Processes, services, ports, network, logs and packages on the active host.</p></div><div class="toolbar"><select id="system-kind"><option value="metrics">Metrics</option><option value="processes">Processes</option><option value="disk">Disk</option><option value="ports">Listening ports</option><option value="services">Services</option><option value="network">Network</option><option value="logs">System logs</option><option value="packages">Packages</option></select><button class="button button-primary" id="system-inspect">Inspect</button></div></div><div class="toolbar"><button class="button button-xs" id="terminate-process">Terminate PID</button><button class="button button-xs" id="service-action">Service action</button><button class="button button-xs button-danger" id="power-action">Reboot / shutdown</button></div><pre class="code-block" id="system-output">Select a system inspection.</pre></section>';
     $("#compute-connect").classList.toggle("hidden",state.role==="viewer");$("#compute-connect").addEventListener("click",openConnect);$("#metrics-refresh").addEventListener("click",loadMetrics);
     $("#host-list").innerHTML=state.connections.length?state.connections.map(c=>'<div class="host-card"><div><strong>'+esc(c.username+"@"+c.host)+'</strong><small>'+esc("SSH "+c.port+" · "+new Date(c.connected_at*1000).toLocaleString())+'</small></div><div class="table-actions"><button class="button button-xs" data-select-host="'+esc(c.id)+'">Use</button>'+(state.role==="viewer"?'':'<button class="button button-xs button-danger" data-disconnect="'+esc(c.id)+'">Disconnect</button>')+'</div></div>').join(""):empty("No active sessions","Connect to a remote Linux machine.");
     $("#host-list").querySelectorAll("[data-select-host]").forEach(b=>b.addEventListener("click",()=>{state.active=b.dataset.selectHost;render();}));
     $("#host-list").querySelectorAll("[data-disconnect]").forEach(b=>b.addEventListener("click",()=>disconnect(b.dataset.disconnect)));
-    await loadMetrics();
+    $("#system-inspect").addEventListener("click",()=>loadSystemInspection($("#system-kind").value));
+    $("#system-kind").addEventListener("change",()=>loadSystemInspection($("#system-kind").value));
+    $("#terminate-process").classList.toggle("hidden",state.role==="viewer");$("#service-action").classList.toggle("hidden",state.role==="viewer");$("#power-action").classList.toggle("hidden",state.role!=="admin");
+    $("#terminate-process").addEventListener("click",terminateRemoteProcess);
+    $("#service-action").addEventListener("click",remoteServiceAction);
+    $("#power-action").addEventListener("click",remotePowerAction);
+    await loadMetrics();await loadSystemInspection("metrics");
   }
   async function loadMetrics(){
     if(!active()){$("#host-metrics").innerHTML=empty("No active host","Connect to a host first.");return;}
     try{const d=await api("/api/connections/"+encodeURIComponent(active())+"/system");$("#host-metrics").innerHTML='<div class="small muted">Hostname</div><div style="font-weight:700;margin-bottom:10px">'+esc(d.hostname)+'</div><div class="small muted">Operating system</div><div style="margin-bottom:10px">'+esc(d.platform)+'</div><div class="small muted">Uptime</div><div style="margin-bottom:10px">'+esc(d.uptime)+'</div><div class="small muted">CPU cores</div><div style="margin-bottom:10px">'+esc(d.cpu)+'</div><div class="small muted">Memory</div><pre class="code-block">'+esc(d.memory)+'</pre><div class="small muted" style="margin-top:10px">Disk usage</div><pre class="code-block">'+esc(d.disk)+'</pre>';}catch(e){$("#host-metrics").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
+  }
+  async function loadSystemInspection(kind){
+    $("#system-output").textContent="Collecting "+kind+"…";
+    try{const d=await api("/api/system/"+kind+"?"+query({connection_id:active()}));$("#system-output").textContent=d.output||"No output returned.";}catch(e){$("#system-output").textContent=e.message;}
+  }
+  async function terminateRemoteProcess(){
+    const pid=Number(prompt("Remote process ID to terminate:"));if(!Number.isInteger(pid)||pid<=1){toast("Enter a valid PID greater than 1.",true);return;}
+    if(prompt("Type the PID again to confirm termination:")!==String(pid))return;
+    try{const d=await api("/api/system/process/terminate?"+query({connection_id:active()}),{method:"POST",body:{pid,confirm_pid:pid}});toast("Termination signal sent to PID "+pid);$("#system-output").textContent=d.output||"Process termination requested.";}catch(e){toast(e.message,true);}
+  }
+  async function remoteServiceAction(){
+    const name=prompt("Remote service name:");if(!name)return;
+    const action=prompt("Action: start, stop, or restart","restart");if(!["start","stop","restart"].includes((action||"").toLowerCase()))return;
+    const normalized=action.toLowerCase(),confirm_target=normalized+" service/"+name;
+    if(!confirm("Run "+confirm_target+" on the remote host?"))return;
+    try{const d=await api("/api/system/service?"+query({connection_id:active()}),{method:"POST",body:{name,action:normalized,confirm_target}});toast("Service "+normalized+" requested.");$("#system-output").textContent=d.output||"Service action completed.";}catch(e){toast(e.message,true);}
+  }
+  async function remotePowerAction(){
+    const action=(prompt("Type reboot or shutdown:")||"").toLowerCase();if(!["reboot","shutdown"].includes(action))return;
+    try{
+      const identity=await api("/api/system/identity?"+query({connection_id:active()}));
+      const phrase=action.toUpperCase()+" "+identity.hostname;
+      const typed=prompt("Type exactly to confirm: "+phrase);
+      if(typed!==phrase)return;
+      if(!confirm("Schedule "+action+" for host "+identity.hostname+"? This interrupts all remote workloads."))return;
+      const d=await api("/api/system/power?"+query({connection_id:active()}),{method:"POST",body:{action,confirm_target:identity.hostname,confirm_phrase:phrase}});
+      toast("Power action scheduled for "+identity.hostname);$("#system-output").textContent=d.output||"Power action scheduled.";
+    }catch(e){toast(e.message,true);}
   }
   async function renderFiles(){
     if(!requireHost()){content.innerHTML=heading("File Manager","Connect to a host to browse remote files.")+empty("No host connected","Remote file access requires an SSH session.");return;}
