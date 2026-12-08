@@ -224,7 +224,7 @@
   }
   async function dockerComposeAction(project,action){
     if(!confirm("Run Docker Compose "+action+" for project "+project+"?"))return;
-    try{const d=await api("/api/docker/compose/action?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,project,action,confirm_target:project}});toast("Compose "+action+" completed.");showCommandResult("Compose "+project,d);await loadDocker();}catch(e){toast(e.message,true);}
+    try{const d=await api("/api/docker/compose/action?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,project,action,confirm_target:project}});toast("Compose "+action+" completed.");showCommandResult("Compose "+project,{exit_code:0,stdout:d.output||""});await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerBuild(){
     const image=prompt("Image tag to build (for example my-app:dev):");if(!image)return;
