@@ -133,9 +133,20 @@ def _run(connection_id: str, command: str, timeout: int = 30) -> str:
         result = runtime.execute(connection_id, command, timeout=timeout)
     except NotConnected as exc:
         raise HTTPException(404, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
     if result["exit_code"] != 0:
         raise HTTPException(502, result["stderr"].strip() or result["stdout"].strip() or "Remote command failed")
     return result["stdout"]
+
+
+def _sftp(connection_id: str):
+    try:
+        return runtime.sftp(connection_id)
+    except NotConnected as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 def _resource_name(value: str) -> str:
