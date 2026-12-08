@@ -94,6 +94,10 @@ class PowerActionRequest(BaseModel):
     confirm_phrase: str
 
 
+class TerminalExecuteRequest(ConfirmRequest):
+    command: str = Field(min_length=1, max_length=16000)
+
+
 class DockerExecRequest(ConfirmRequest):
     command: str = Field(min_length=1, max_length=16000)
 
@@ -1056,6 +1060,8 @@ def download_file(connection_id: str, path: str):
             raise HTTPException(413, "Downloads are limited to 8 MB")
         with sftp.open(target, "rb") as handle:
             data = handle.read(8_000_001)
+        if len(data) > 8_000_000:
+            raise HTTPException(413, "Downloads are limited to 8 MB")
         return {"path": target, "content_base64": base64.b64encode(data).decode("ascii"), "size": len(data)}
     except UnsafeOperation as exc:
         raise HTTPException(403, str(exc)) from exc
@@ -1160,13 +1166,13 @@ def rename_file(connection_id: str, payload: RenameRequest):
 
 
 @router.post("/terminal/execute", dependencies=[Depends(_require_admin)])
-def terminal_execute(connection_id: str, command: str, confirm: bool = False):
+def terminal_execute(connection_id: str, payload: TerminalExecuteRequest):
     if os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() not in {"1", "true", "yes"}:
         raise HTTPException(403, "Remote shell is disabled. Set KUBEDOCK_WEB_ALLOW_SHELL=1 to enable it.")
-    if not confirm:
+    if not payload.confirm:
         raise HTTPException(400, "Explicit confirmation is required before running a shell command")
     try:
-        result = runtime.execute(connection_id, command, timeout=60)
+        result = runtime.execute(connection_id, payload.command, timeout=60)
         _audit(connection_id, "terminal", "execute", "interactive shell command", "succeeded" if result["exit_code"] == 0 else "failed", None if result["exit_code"] == 0 else result["exit_code"])
         return result
     except NotConnected as exc:
