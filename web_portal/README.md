@@ -40,13 +40,26 @@ A reverse proxy is also suitable when it terminates TLS and forwards the request
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `KUBEDOCK_WEB_TOKEN` | Required bearer token (32+ characters) | unset; APIs unavailable |
+| `KUBEDOCK_WEB_TOKEN` | Single-administrator bearer token (32+ characters) | unset |
+| `KUBEDOCK_WEB_USERS` | JSON map of named tokens and roles; when set, replaces the single-token mode | unset |
 | `KUBEDOCK_REMOTE_FILE_ROOT` | Restrict SFTP browsing to this absolute remote directory | remote user's home |
 | `KUBEDOCK_WEB_ALLOW_SHELL` | Enable arbitrary remote command execution when set to `1` | disabled |
 | `KUBEDOCK_WEB_AUDIT_DB` | Path to local SQLite operation metadata | `~/.kubedock/web_portal_audit.sqlite3` |
 | `KUBEDOCK_AI_API_KEY` | API key for an OpenAI-compatible AI provider | unset |
 | `KUBEDOCK_AI_MODEL` | Model identifier used by Ops Mind | unset |
 | `KUBEDOCK_AI_BASE_URL` | OpenAI-compatible chat completions endpoint or API base URL | OpenAI API URL |
+
+For multi-user role separation, set `KUBEDOCK_WEB_USERS` to a JSON object such as:
+
+```json
+{
+  "admin": {"token": "GENERATE_A_UNIQUE_RANDOM_TOKEN_32_CHARS_OR_MORE", "role": "admin"},
+  "operator": {"token": "ANOTHER_UNIQUE_RANDOM_TOKEN_32_CHARS_OR_MORE", "role": "operator"},
+  "viewer": {"token": "A_THIRD_UNIQUE_RANDOM_TOKEN_32_CHARS_OR_MORE", "role": "viewer"}
+}
+```
+
+Viewer tokens can inspect resources. Operator tokens can connect hosts and perform the confirmation-gated Kubernetes, Docker and file mutations. Admin tokens can also use the opt-in remote shell. Tokens are compared in constant time; the audit trail records the matched username. This is token-based role separation, not a full identity provider, SSO, user lifecycle or per-resource policy engine.
 
 Arbitrary remote shell execution is deliberately disabled by default. Enabling it grants the authenticated token holder the shell permissions of the SSH account. Keep the token private and restrict network access.
 
@@ -71,6 +84,6 @@ Direct runtime dependencies are FastAPI (MIT), Pydantic (MIT), Uvicorn (BSD-3-Cl
 
 ## Current limitations — do not treat this as desktop feature parity
 
-This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, multi-user accounts/RBAC, per-user authorization scopes, cluster-context selection, Kubernetes mutation coverage beyond pod deletion/deployment scale/restart, Docker exec/build, file upload/download/search, interactive streaming terminal, multi-user accounts/RBAC, settings/theme persistence, and browser end-to-end tests have not been migrated. The single bearer token is an administrator credential, not multi-user access control. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
+This is a functioning standalone infrastructure web slice, not yet a full replacement for every desktop workflow. In particular, multi-user accounts/RBAC, per-user authorization scopes, cluster-context selection, Kubernetes mutation coverage beyond pod deletion/deployment scale/restart, Docker exec/build, file upload/download/search, interactive streaming terminal, SSO/identity-provider integration, fine-grained per-resource RBAC, settings/theme persistence, and browser end-to-end tests have not been migrated. The single bearer token is an administrator credential, not multi-user access control. When Ops Mind AI analysis is invoked, collected host names, workload names, event text and command evidence are sent to the configured AI provider; configure a provider you trust and do not use the feature with sensitive evidence unless your data-handling requirements permit it.
 
 No existing desktop files are modified by this web portal work. The existing embedded Web App remains available through the desktop application as before.
