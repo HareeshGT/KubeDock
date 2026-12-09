@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080d17">
+  <meta name="description" content="KubeDock browser-based infrastructure control plane">
+  <title>KubeDock — Infrastructure Control Plane</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview"><span class="brand-mark">K</span><span>KubeDock<small>CONTROL PLANE</small></span></a>
+      <div class="nav-label">WORKSPACE</div>
+      <nav id="navigation">
+        <a class="nav-link active" href="#overview" data-page="overview"><span>◈</span>Overview</a>
+        <a class="nav-link" href="#kubernetes" data-page="kubernetes"><span>⌘</span>Kubernetes</a>
+        <a class="nav-link" href="#docker" data-page="docker"><span>▣</span>Docker</a>
+        <a class="nav-link" href="#compute" data-page="compute"><span>⌁</span>Compute & SSH</a>
+        <a class="nav-link" href="#files" data-page="files"><span>▤</span>File Manager</a>
+        <a class="nav-link" href="#terminal" data-page="terminal"><span>$_</span>Terminal</a>
+        <a class="nav-link" href="#ops" data-page="ops"><span>✳</span>Ops Mind</a>
+        <a class="nav-link" href="#settings" data-page="settings"><span>⚙</span>Settings</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="connection-indicator"><i id="connection-dot"></i><span id="connection-label">No active host</span></div>
+        <button class="button button-quiet button-full" id="token-button">Access token</button>
+        <div class="version">KubeDock Web · Standalone</div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark">K</span>KubeDock</div>
+        <div class="breadcrumb"><span>WORKSPACE</span><b>/</b><strong id="page-name">Overview</strong></div>
+        <div class="top-actions">
+          <select id="active-connection" aria-label="Active SSH connection"><option value="">Select host</option></select>
+          <button class="button button-primary" id="quick-connect">＋ Connect host</button>
+        </div>
+      </header>
+      <section id="page-content" class="page-content" aria-live="polite"></section>
+      <div id="toast" class="toast" role="status"></div>
+    </main>
+  </div>
+
+  <dialog id="connect-dialog" class="dialog">
+    <form id="connect-form" method="dialog">
+      <div class="dialog-head"><div><span class="eyebrow">REMOTE ACCESS</span><h2>Connect to a host</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
+      <p class="muted">Credentials are used only to establish this in-memory session. Unknown SSH host keys are rejected.</p>
+      <div class="form-grid">
+        <label>Hostname / IP<input name="host" required autocomplete="off" placeholder="192.168.1.20"></label>
+        <label>SSH port<input name="port" type="number" min="1" max="65535" value="22" required></label>
+        <label>Username<input name="username" required autocomplete="username" placeholder="ubuntu"></label>
+        <label>Authentication<select name="auth_type" id="auth-type"><option value="password">Password</option><option value="key">Private key</option></select></label>
+        <label class="wide" id="password-field">Password<input name="password" type="password" autocomplete="new-password"></label>
+        <label class="wide hidden" id="key-field">Private key (OpenSSH / PEM)<textarea name="private_key" rows="5" spellcheck="false"></textarea></label>
+        <label class="wide hidden" id="passphrase-field">Private key passphrase<input name="passphrase" type="password"></label>
+      </div>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Cancel</button><button class="button button-primary" id="connect-submit" value="default">Establish SSH session</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="editor-dialog" class="dialog editor-dialog">
+    <form id="editor-form" method="dialog">
+      <div class="dialog-head"><div><span class="eyebrow">REMOTE FILE</span><h2 id="editor-title">Edit file</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
+      <textarea id="editor-content" class="code-editor" spellcheck="false"></textarea>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Close</button><button class="button button-primary" id="editor-save">Save changes</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="token-dialog" class="dialog">
+    <form id="token-form" method="dialog">
+      <div class="dialog-head"><div><span class="eyebrow">SECURE ACCESS</span><h2>KubeDock access token</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
+      <p class="muted">Enter the server-side <code>KUBEDOCK_WEB_TOKEN</code>. It is held in this browser tab's session storage only.</p>
+      <label>Bearer token<input id="token-input" type="password" autocomplete="off" required></label>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Cancel</button><button class="button button-primary" id="token-save">Verify token</button></div>
+    </form>
+  </dialog>
+  <script src="/assets/terminal_text.js" defer></script>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
