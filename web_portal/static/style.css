@@ -6,3 +6,4 @@
 
 body.theme-cyberpunk{--bg:#080713;--panel:#101027;--panel2:#181936;--line:#35345f;--text:#f2efff;--muted:#aaa7cf;--mint:#39f5ff;--violet:#f36dff;--blue:#76aaff;--green:#76f5c4;--amber:#ffe08a;--red:#ff829f}
 body.theme-rose-gold{--bg:#170f17;--panel:#241923;--panel2:#30202f;--line:#594052;--text:#f8eaf0;--muted:#c9afbe;--mint:#f1b2c1;--violet:#d5a3d4;--blue:#e7a9a5;--green:#9dd7b4;--amber:#f1cc91;--red:#ed8e9f}
+.ask-dialog label{display:block;margin-top:12px}.ask-dialog label :is(input,select,textarea){display:block;width:100%;margin-top:5px}.ask-dialog textarea{min-height:0}.ask-message{white-space:pre-wrap;overflow-wrap:anywhere}

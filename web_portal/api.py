@@ -20,6 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import yaml
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
@@ -1481,12 +1482,12 @@ def kubernetes_apply_yaml(connection_id: str, payload: KubernetesApplyYamlReques
         document["metadata"] = metadata
         targets.append(f"{namespace}/{kind}/{name}")
     command = "kubectl " + _kube_prefix(connection_id, context) + "apply --dry-run=server -f -"
+    encoded = yaml.safe_dump_all(documents, sort_keys=False).encode("utf-8")
     try:
-        dry_run = runtime.execute(connection_id, command, timeout=120, input_data=payload.manifest_yaml.encode("utf-8"))
+        dry_run = runtime.execute(connection_id, command, timeout=120, input_data=encoded)
         if dry_run["exit_code"] != 0:
             _audit(connection_id, "kubernetes", "apply-yaml-dry-run", ",".join(targets), "failed", dry_run["exit_code"])
             raise HTTPException(422, (dry_run["stderr"] or dry_run["stdout"]).strip()[:3000] or "Kubernetes server-side validation failed")
-        encoded = yaml.safe_dump_all(documents, sort_keys=False).encode("utf-8")
         result = runtime.execute(
             connection_id,
             "kubectl " + _kube_prefix(connection_id, context) + "apply -f -",
@@ -1650,7 +1651,7 @@ def ops_mind_analyze(connection_id: str, payload: AIQuestionRequest):
 @router.get("/preferences", dependencies=[Depends(_require_token)])
 def get_preferences():
     username = _CURRENT_USER.get()[:128]
-    with sqlite3.connect(_AUDIT_DB) as db:
+    with _connect_audit_db() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS preferences (
             username TEXT PRIMARY KEY, theme TEXT NOT NULL DEFAULT 'midnight',
             kube_context TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL)""")
@@ -1668,10 +1669,9 @@ def save_preferences(payload: PreferencesRequest):
     context = payload.kube_context.strip()
     if context and not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", context):
         raise HTTPException(400, "Invalid Kubernetes context preference")
-    _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True)
     username = _CURRENT_USER.get()[:128]
     updated_at = time.time()
-    with sqlite3.connect(_AUDIT_DB) as db:
+    with _connect_audit_db() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS preferences (
             username TEXT PRIMARY KEY, theme TEXT NOT NULL DEFAULT 'midnight',
             kube_context TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL)""")

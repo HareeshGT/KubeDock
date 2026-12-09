@@ -1,8 +1,13 @@
 """Unit tests for the standalone web runtime's safety primitives."""
+import json
 import os
 import posixpath
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -49,7 +54,9 @@ class WebPortalBoundaryTests(unittest.TestCase):
         self.assertNotIn("PyQt5", sys.modules)
 
     def test_api_routes_are_registered(self):
-        paths = {route.path for route in app.routes}
+        # Read the router itself: newer FastAPI no longer flattens it into app.routes.
+        paths = {route.path for route in web_api.router.routes}
+        self.assertIn("/api/health", app.openapi()["paths"])
         self.assertIn("/api/health", paths)
         self.assertIn("/api/connections", paths)
         self.assertIn("/api/kubernetes/{resource}", paths)
@@ -199,6 +206,65 @@ class ServerSideConfirmationTests(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("confirmation", response.json()["detail"].lower())
+
+
+class ApplyYamlTests(unittest.TestCase):
+    def test_validated_manifest_is_the_one_applied(self):
+        token = "t" * 48
+        users = {"operator": {"token": token, "role": "operator"}}
+        sent = []
+
+        def execute(connection_id, command, timeout=30, input_data=None):
+            sent.append((command, input_data))
+            return {"exit_code": 0, "stdout": "configmap/demo created", "stderr": ""}
+
+        manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n"
+        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""), \
+                patch.object(web_api.runtime, "execute", execute), patch.object(web_api, "_audit"), \
+                patch.object(web_api, "_kube_prefix", return_value=""):
+            with TestClient(app, base_url="https://testserver") as client:
+                response = client.post(
+                    "/api/kubernetes/apply-yaml?connection_id=x",
+                    headers={"Authorization": "Bearer " + token},
+                    json={"confirm": True, "manifest_yaml": manifest},
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["resources"], ["default/ConfigMap/demo"])
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0][1], sent[1][1])
+        self.assertIn(b"namespace: default", sent[0][1])
+
+
+class PreferencesTests(unittest.TestCase):
+    def test_first_read_creates_missing_data_directory(self):
+        token = "t" * 48
+        users = {"viewer": {"token": token, "role": "viewer"}}
+        with tempfile.TemporaryDirectory() as home:
+            database = Path(home) / "not-yet-created" / "audit.sqlite3"
+            with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""), patch.object(web_api, "_AUDIT_DB", database):
+                with TestClient(app, base_url="https://testserver") as client:
+                    response = client.get("/api/preferences", headers={"Authorization": "Bearer " + token})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["theme"], "midnight")
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TerminalTextTests(unittest.TestCase):
+    def render(self, raw):
+        script = Path(web_api.__file__).parent / "static" / "terminal_text.js"
+        code = "process.stdout.write(require(process.argv[1])(JSON.parse(process.argv[2])))"
+        return subprocess.run(["node", "-e", code, str(script), json.dumps(raw)],
+                              capture_output=True, text=True, check=True).stdout
+
+    def test_escape_sequences_are_removed(self):
+        raw = "\x1b[?2004h\x1b]0;user@vm: ~\x07$ ls\r\n\x1b[?2004l\r\x1b[01;34m/etc\x1b[0m\r\n"
+        self.assertEqual(self.render(raw), "$ ls\n/etc\n")
+
+    def test_redraw_backspace_clear_and_split_sequence(self):
+        self.assertEqual(self.render("10%\r50%\r100%"), "100%")
+        self.assertEqual(self.render("lx\b \bs"), "ls")
+        self.assertEqual(self.render("old\x1b[H\x1b[2Jnew"), "new")
+        self.assertEqual(self.render("ok\x1b[01;3"), "ok")
 
 
 class SSHRuntimeTests(unittest.TestCase):

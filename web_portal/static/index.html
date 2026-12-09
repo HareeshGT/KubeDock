@@ -46,7 +46,7 @@
 
   <dialog id="connect-dialog" class="dialog">
     <form id="connect-form" method="dialog">
-      <div class="dialog-head"><div><span class="eyebrow">REMOTE ACCESS</span><h2>Connect to a host</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <div class="dialog-head"><div><span class="eyebrow">REMOTE ACCESS</span><h2>Connect to a host</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
       <p class="muted">Credentials are used only to establish this in-memory session. Unknown SSH host keys are rejected.</p>
       <div class="form-grid">
         <label>Hostname / IP<input name="host" required autocomplete="off" placeholder="192.168.1.20"></label>
@@ -57,26 +57,27 @@
         <label class="wide hidden" id="key-field">Private key (OpenSSH / PEM)<textarea name="private_key" rows="5" spellcheck="false"></textarea></label>
         <label class="wide hidden" id="passphrase-field">Private key passphrase<input name="passphrase" type="password"></label>
       </div>
-      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button class="button button-primary" id="connect-submit" value="default">Establish SSH session</button></div>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Cancel</button><button class="button button-primary" id="connect-submit" value="default">Establish SSH session</button></div>
     </form>
   </dialog>
 
   <dialog id="editor-dialog" class="dialog editor-dialog">
     <form id="editor-form" method="dialog">
-      <div class="dialog-head"><div><span class="eyebrow">REMOTE FILE</span><h2 id="editor-title">Edit file</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <div class="dialog-head"><div><span class="eyebrow">REMOTE FILE</span><h2 id="editor-title">Edit file</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
       <textarea id="editor-content" class="code-editor" spellcheck="false"></textarea>
-      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Close</button><button class="button button-primary" id="editor-save">Save changes</button></div>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Close</button><button class="button button-primary" id="editor-save">Save changes</button></div>
     </form>
   </dialog>
 
   <dialog id="token-dialog" class="dialog">
     <form id="token-form" method="dialog">
-      <div class="dialog-head"><div><span class="eyebrow">SECURE ACCESS</span><h2>KubeDock access token</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <div class="dialog-head"><div><span class="eyebrow">SECURE ACCESS</span><h2>KubeDock access token</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
       <p class="muted">Enter the server-side <code>KUBEDOCK_WEB_TOKEN</code>. It is held in this browser tab's session storage only.</p>
       <label>Bearer token<input id="token-input" type="password" autocomplete="off" required></label>
-      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button class="button button-primary" id="token-save">Verify token</button></div>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Cancel</button><button class="button button-primary" id="token-save">Verify token</button></div>
     </form>
   </dialog>
+  <script src="/assets/terminal_text.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </body>
 </html>

@@ -2,13 +2,45 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", theme:localStorage.getItem("kubedock_theme")||"midnight", connections:[], active:"", kubeContext:"", terminalSocket:null, filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", theme:localStorage.getItem("kubedock_theme")||"midnight", connections:[], active:"", kubeContext:"", terminalSocket:null, terminalRaw:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
     clearTimeout(toast.timer); toast.timer = setTimeout(() => el.className = "toast", 3200);
   };
   const query = (params) => new URLSearchParams(params).toString();
+  // In-page replacement for window.prompt/confirm. Resolves to the field values, or null if cancelled.
+  function askForm({title, message = "", fields = [], submit = "Confirm", danger = false}) {
+    return new Promise(resolve => {
+      const dialog = document.createElement("dialog");
+      dialog.className = "dialog ask-dialog";
+      const control = f => {
+        const attrs = ' name="' + esc(f.name) + '"' + (f.optional ? "" : " required") + ' spellcheck="false" autocomplete="off"';
+        if (f.type === "textarea") return '<textarea class="code-editor" rows="' + (f.rows || 4) + '"' + attrs + ' placeholder="' + esc(f.placeholder || "") + '">' + esc(f.value || "") + '</textarea>';
+        if (f.type === "select") return '<select' + attrs + '>' + f.options.map(o => '<option' + (o === f.value ? " selected" : "") + '>' + esc(o) + '</option>').join("") + '</select>';
+        return '<input type="' + (f.type || "text") + '"' + attrs + (f.min !== undefined ? ' min="' + f.min + '"' : "") + (f.max !== undefined ? ' max="' + f.max + '"' : "") + ' value="' + esc(f.value ?? "") + '" placeholder="' + esc(f.placeholder || "") + '">';
+      };
+      dialog.innerHTML = '<form><div class="dialog-head"><h2>' + esc(title) + '</h2></div>' + (message ? '<p class="muted ask-message">' + esc(message) + '</p>' : "") +
+        fields.map(f => '<label>' + esc(f.label) + control(f) + '</label>').join("") +
+        '<div class="dialog-actions"><button type="button" class="button button-quiet" data-cancel>Cancel</button><button class="button ' + (danger ? "button-danger" : "button-primary") + '">' + esc(submit) + '</button></div></form>';
+      document.body.appendChild(dialog);
+      let result = null;
+      const form = dialog.querySelector("form");
+      // Fields with `match` must be typed exactly before the form submits.
+      fields.filter(f => f.match !== undefined).forEach(f => {
+        const input = form.elements[f.name];
+        const check = () => input.setCustomValidity(input.value === f.match ? "" : "Type exactly: " + f.match);
+        input.addEventListener("input", check); check();
+      });
+      form.addEventListener("submit", e => { e.preventDefault(); result = Object.fromEntries(new FormData(form)); dialog.close(); });
+      dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
+      dialog.addEventListener("close", () => { dialog.remove(); resolve(result); });
+      dialog.showModal();
+      // Destructive confirmations start on Cancel so a stray Enter does nothing.
+      if (!fields.length && danger) dialog.querySelector("[data-cancel]").focus();
+    });
+  }
+  const confirmAction = async (title, message = "", danger = false, submit = "Confirm") => (await askForm({title, message, danger, submit})) !== null;
   async function api(path, options = {}) {
     if (!state.token) { $("#token-dialog").showModal(); throw new Error("Enter the KubeDock access token first."); }
     const headers = new Headers(options.headers || {});
@@ -168,36 +200,32 @@
     try{const d=await api("/api/kubernetes/contexts/"+encodeURIComponent(name)+"?"+query({connection_id:active()}));toast(name+" · cluster "+(d.cluster||"—")+" · user "+(d.user||"—")+" · namespace "+(d.namespace||"default"));}catch(e){toast(e.message,true);}
   }
   async function registerKubeContext(){
-    const context_name=prompt("New context name:");if(!context_name)return;
-    const cluster=prompt("Existing kubeconfig cluster name:");if(!cluster)return;
-    const user=prompt("Existing kubeconfig user name:");if(!user)return;
-    const namespace=prompt("Default namespace:","default")||"default";
-    if(!confirm("Register context "+context_name+" using cluster "+cluster+" and user "+user+"? This changes the remote kubeconfig."))return;
-    try{await api("/api/kubernetes/contexts/register?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,context_name,cluster,user,namespace}});toast("Context registered.");await loadKubeContexts();$("#kube-context").value=context_name;state.kubeContext=context_name;await savePreferences();await loadKube();}catch(e){toast(e.message,true);}
+    const v=await askForm({title:"Register Kubernetes context",message:"This changes the remote kubeconfig. Cluster and user must already exist in it.",submit:"Register",fields:[{name:"context_name",label:"New context name"},{name:"cluster",label:"Existing cluster name"},{name:"user",label:"Existing user name"},{name:"namespace",label:"Default namespace",value:"default"}]});
+    if(!v)return;
+    try{await api("/api/kubernetes/contexts/register?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,...v}});toast("Context registered.");await loadKubeContexts();$("#kube-context").value=v.context_name;state.kubeContext=v.context_name;await savePreferences();await loadKube();}catch(e){toast(e.message,true);}
   }
   async function deleteKubeContext(){
     const context_name=state.kubeContext;if(!context_name){toast("Select a context first.",true);return;}
-    if(prompt("Type the exact context name to delete:")!==context_name)return;
+    if(!await askForm({title:"Delete context",message:"Type the exact context name to delete: "+context_name,submit:"Delete",danger:true,fields:[{name:"typed",label:"Context name",match:context_name}]}))return;
     try{await api("/api/kubernetes/contexts/delete?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,context_name,confirm_target:context_name}});state.kubeContext="";toast("Context deleted.");await loadKubeContexts();await savePreferences();await loadKube();}catch(e){toast(e.message,true);}
   }
   async function applyKubeManifest(){
-    const raw=prompt("Paste one or more namespaced Kubernetes YAML or JSON documents:");
-    if(!raw)return;
-    if(!confirm("Validate and apply these namespaced Kubernetes resources to the selected cluster?"))return;
-    try{const d=await api("/api/kubernetes/apply-yaml?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,manifest_yaml:raw}});toast("Kubernetes manifest applied: "+d.resources.length+" resource(s).");showCommandResult("kubectl apply",{exit_code:0,stdout:d.output||d.resources.join("\n")});await loadKube();}catch(e){toast(e.message,true);}
+    const v=await askForm({title:"Apply manifest",message:"Namespaced YAML or JSON documents are validated, then applied to the selected cluster.",submit:"Validate and apply",fields:[{name:"manifest_yaml",label:"Manifest",type:"textarea",rows:16,placeholder:"apiVersion: v1\nkind: ConfigMap\n..."}]});
+    if(!v)return;
+    try{const d=await api("/api/kubernetes/apply-yaml?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,manifest_yaml:v.manifest_yaml}});toast("Kubernetes manifest applied: "+d.resources.length+" resource(s).");showCommandResult("kubectl apply",{exit_code:0,stdout:d.output||d.resources.join("\n")});await loadKube();}catch(e){toast(e.message,true);}
   }
   async function deleteKubeResource(resource,name,namespace){
     const target=namespace+"/"+resource+"/"+name;
-    if(prompt("Type the exact Kubernetes resource target to delete:")!==target)return;
+    if(!await askForm({title:"Delete resource",message:"Type the exact target to delete: "+target,submit:"Delete",danger:true,fields:[{name:"typed",label:"Target",match:target}]}))return;
     try{await api("/api/kubernetes/resources/"+encodeURIComponent(resource)+"/"+encodeURIComponent(name)+"?"+query({connection_id:active(),context:state.kubeContext}),{method:"DELETE",body:{confirm:true,namespace,confirm_target:target}});toast("Deleted "+target);await loadKube();}catch(e){toast(e.message,true);}
   }
   async function execPod(name,namespace){
-    const command=prompt("Command to run inside pod "+name+":","sh");if(!command)return;
-    if(!confirm("Execute a command inside "+namespace+"/"+name+"?"))return;
+    const v=await askForm({title:"Run command in pod",message:namespace+"/"+name+". Runs once and returns the output; it is not an interactive shell.",submit:"Run",fields:[{name:"command",label:"Command",placeholder:"ls -la /app"}]});if(!v)return;
+    const command=v.command;
     try{const d=await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/exec?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,namespace,command}});showCommandResult("kubectl exec · "+name,d);}catch(e){toast(e.message,true);}
   }
   async function deploymentAction(name,namespace,action){
-    if(!confirm(action.toUpperCase()+" deployment "+name+" in "+namespace+"?"))return;
+    if(!await confirmAction(action.toUpperCase()+" deployment?",name+" in "+namespace,action==="delete"))return;
     try{await api("/api/kubernetes/deployments/"+encodeURIComponent(name)+"/"+action+"?"+query({connection_id:active(),namespace,context:state.kubeContext}),{method:"POST",body:{confirm:true}});toast("Deployment "+action+" requested.");await loadKube();}catch(e){toast(e.message,true);}
   }
   async function loadPodLogs(name, namespace) {
@@ -205,15 +233,13 @@
     catch(e){toast(e.message,true);}
   }
   async function deletePod(name, namespace) {
-    if (!confirm("Delete pod "+name+" in namespace "+namespace+"? This is a live cluster operation.")) return;
+    if (!await confirmAction("Delete pod?",name+" in namespace "+namespace+". This is a live cluster operation.",true,"Delete")) return;
     try { await api("/api/kubernetes/pods/"+encodeURIComponent(name)+"/delete?"+query({connection_id:active(),namespace,context:state.kubeContext}),{method:"POST",body:{confirm:true}}); toast("Pod deletion requested."); await loadKube(); }
     catch(e){toast(e.message,true);}
   }
   async function scaleDeployment(name, namespace) {
-    const value=prompt("Set desired replicas for "+name+" ("+namespace+"):","2");
-    if(value===null)return; const replicas=Number(value);
-    if(!Number.isInteger(replicas)||replicas<0||replicas>1000){toast("Enter a whole number from 0 to 1000.",true);return;}
-    if(!confirm("Scale deployment "+name+" to "+replicas+" replicas?"))return;
+    const v=await askForm({title:"Scale deployment",message:name+" in "+namespace,submit:"Scale",fields:[{name:"replicas",label:"Desired replicas",type:"number",min:0,max:1000,value:2}]});
+    if(!v)return; const replicas=Number(v.replicas);
     try{await api("/api/kubernetes/deployments/"+encodeURIComponent(name)+"/scale?"+query({connection_id:active(),context:state.kubeContext}),{method:"POST",body:{confirm:true,namespace,replicas}});toast("Deployment scale requested.");await loadKube();}catch(e){toast(e.message,true);}
   }
   async function renderDocker() {
@@ -245,31 +271,28 @@
     }catch(e){$("#docker-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
   async function dockerCreate(){
-    const image=prompt("Image reference for the new stopped container:");if(!image)return;
-    const name=prompt("Optional container name:","");const portsRaw=prompt("Port mappings, comma-separated local:container (optional):","")||"";
-    const envRaw=prompt("Environment variables as JSON object (optional):","{}")||"{}";let environment;
-    try{environment=JSON.parse(envRaw);if(!environment||Array.isArray(environment)||typeof environment!=="object")throw new Error();}catch(e){toast("Environment variables must be a JSON object.",true);return;}
-    const ports=portsRaw.split(",").map(x=>x.trim()).filter(Boolean);
-    if(!confirm("Create a stopped container from "+image+"?"))return;
+    const v=await askForm({title:"Create container",message:"The container is created stopped.",submit:"Create",fields:[{name:"image",label:"Image",placeholder:"nginx:latest"},{name:"name",label:"Container name (optional)",optional:true},{name:"ports",label:"Port mappings, comma-separated local:container (optional)",optional:true,placeholder:"8080:80"},{name:"environment",label:"Environment variables as a JSON object",type:"textarea",value:"{}",optional:true}]});
+    if(!v)return;const {image,name}=v;let environment;
+    try{environment=JSON.parse(v.environment||"{}");if(!environment||Array.isArray(environment)||typeof environment!=="object")throw new Error();}catch(e){toast("Environment variables must be a JSON object.",true);return;}
+    const ports=v.ports.split(",").map(x=>x.trim()).filter(Boolean);
     try{const d=await api("/api/docker/containers/create?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,confirm_target:image,image,name,ports,environment}});toast("Container created: "+(d.container_id||d.name||image));await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerRemoveResource(kind,identifier){
-    const target=kind+"/"+identifier;if(!confirm("Remove Docker resource "+target+"? This may be irreversible."))return;
+    const target=kind+"/"+identifier;if(!await confirmAction("Remove Docker resource?",target+". This may be irreversible.",true,"Remove"))return;
     try{await api("/api/docker/resources/remove?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,kind,identifier,confirm_target:target}});toast("Docker resource removed.");await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerComposeAction(project,action){
-    if(!confirm("Run Docker Compose "+action+" for project "+project+"?"))return;
+    if(!await confirmAction("Compose "+action+"?","Project "+project,action!=="start"))return;
     try{const d=await api("/api/docker/compose/action?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,project,action,confirm_target:project}});toast("Compose "+action+" completed.");showCommandResult("Compose "+project,{exit_code:0,stdout:d.output||""});await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerBuild(){
-    const image=prompt("Image tag to build (for example my-app:dev):");if(!image)return;
-    const contextPath=prompt("Remote Docker build context directory:",state.filePath||".");if(!contextPath)return;
-    if(!confirm("Run docker build -t "+image+" "+contextPath+" on the remote host?"))return;
+    const v=await askForm({title:"Build image",message:"Runs docker build on the remote host.",submit:"Build",fields:[{name:"image",label:"Image tag",placeholder:"my-app:dev"},{name:"context_path",label:"Remote build context directory",value:state.filePath||"."}]});
+    if(!v)return;const image=v.image,contextPath=v.context_path;
     try{const d=await api("/api/docker/build?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,image,context_path:contextPath}});showCommandResult("Docker build",d);await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerExec(id){
-    const command=prompt("Command to run inside container "+id+":","sh");if(!command)return;
-    if(!confirm("Execute command inside container "+id+"?"))return;
+    const v=await askForm({title:"Run command in container",message:id+". Runs once and returns the output; it is not an interactive shell.",submit:"Run",fields:[{name:"command",label:"Command",placeholder:"ls -la /app"}]});if(!v)return;
+    const command=v.command;
     try{const d=await api("/api/docker/containers/"+encodeURIComponent(id)+"/exec?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,command}});showCommandResult("Docker exec · "+id,d);}catch(e){toast(e.message,true);}
   }
   function showCommandResult(title,result){
@@ -278,12 +301,12 @@
     panel.querySelector("pre").textContent=(result.stdout||"")+(result.stderr?"\n"+result.stderr:"");$("#close-command-result").addEventListener("click",()=>panel.remove());panel.scrollIntoView({behavior:"smooth",block:"start"});
   }
   async function dockerImageRemove(image){
-    if(!confirm("Remove image "+image+" from the remote Docker host?"))return;
+    if(!await confirmAction("Remove image?",image,true,"Remove"))return;
     try{await api("/api/docker/images/remove?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,image}});toast("Image removed.");await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerPull(){
-    const image=prompt("Docker image reference (for example nginx:latest):");if(!image)return;
-    if(!confirm("Pull image "+image+" on the remote Docker host?"))return;
+    const v=await askForm({title:"Pull image",submit:"Pull",fields:[{name:"image",label:"Image reference",placeholder:"nginx:latest"}]});if(!v)return;
+    const image=v.image;
     try{await api("/api/docker/images/pull?"+query({connection_id:active()}),{method:"POST",body:{confirm:true,image}});toast("Image pull completed.");await loadDocker();}catch(e){toast(e.message,true);}
   }
   async function dockerDetail(id,kind){
@@ -295,7 +318,7 @@
       panel.querySelector("pre").textContent=value;$("#close-docker-detail").addEventListener("click",()=>panel.remove());panel.scrollIntoView({behavior:"smooth",block:"start"});
     }catch(e){toast(e.message,true);}
   }
-  async function dockerAction(id,action){if(!confirm(action.toUpperCase()+" container "+id+"? This changes the remote Docker host."))return;try{await api("/api/docker/containers/"+encodeURIComponent(id)+"/actions/"+action+"?"+query({connection_id:active()}),{method:"POST",body:{confirm:true}});toast("Docker "+action+" completed.");await loadDocker();}catch(e){toast(e.message,true);}}
+  async function dockerAction(id,action){if(!await confirmAction(action.toUpperCase()+" container?",id+". This changes the remote Docker host.",action!=="start"))return;try{await api("/api/docker/containers/"+encodeURIComponent(id)+"/actions/"+action+"?"+query({connection_id:active()}),{method:"POST",body:{confirm:true}});toast("Docker "+action+" completed.");await loadDocker();}catch(e){toast(e.message,true);}}
   async function renderCompute(){
     content.innerHTML=heading("Compute & SSH","Manage live remote sessions and inspect host health.",'<button class="button button-primary" id="compute-connect">＋ Connect host</button>')+
       '<div class="split"><section class="panel"><div class="panel-head"><div><h2>SSH sessions</h2><p>Credentials are not persisted by this web runtime.</p></div></div><div id="host-list"></div></section><section class="panel"><div class="panel-head"><div><h2>Host metrics</h2><p>Reported by remote Linux utilities.</p></div><button class="button button-xs" id="metrics-refresh">Refresh</button></div><div id="host-metrics">'+empty("Select a host","Host metrics appear here after connecting.")+'</div></section></div>'+
@@ -321,25 +344,24 @@
     try{const d=await api("/api/system/"+kind+"?"+query({connection_id:active()}));$("#system-output").textContent=d.output||"No output returned.";}catch(e){$("#system-output").textContent=e.message;}
   }
   async function terminateRemoteProcess(){
-    const pid=Number(prompt("Remote process ID to terminate:"));if(!Number.isInteger(pid)||pid<=1){toast("Enter a valid PID greater than 1.",true);return;}
-    if(prompt("Type the PID again to confirm termination:")!==String(pid))return;
+    const v=await askForm({title:"Terminate process",submit:"Terminate",danger:true,fields:[{name:"pid",label:"Process ID",type:"number",min:2}]});
+    if(!v)return;const pid=Number(v.pid);if(!Number.isInteger(pid)||pid<=1){toast("Enter a valid PID greater than 1.",true);return;}
+    if(!await confirmAction("Terminate PID "+pid+"?","A termination signal is sent on the remote host.",true,"Terminate"))return;
     try{const d=await api("/api/system/process/terminate?"+query({connection_id:active()}),{method:"POST",body:{pid,confirm_pid:pid}});toast("Termination signal sent to PID "+pid);$("#system-output").textContent=d.output||"Process termination requested.";}catch(e){toast(e.message,true);}
   }
   async function remoteServiceAction(){
-    const name=prompt("Remote service name:");if(!name)return;
-    const action=prompt("Action: start, stop, or restart","restart");if(!["start","stop","restart"].includes((action||"").toLowerCase()))return;
-    const normalized=action.toLowerCase(),confirm_target=normalized+" service/"+name;
-    if(!confirm("Run "+confirm_target+" on the remote host?"))return;
+    const v=await askForm({title:"Manage service",submit:"Run",fields:[{name:"name",label:"Service name"},{name:"action",label:"Action",type:"select",options:["restart","start","stop"]}]});
+    if(!v)return;const name=v.name,normalized=v.action,confirm_target=normalized+" service/"+name;
+    if(!await confirmAction("Confirm service action",confirm_target+" on the remote host",true))return;
     try{const d=await api("/api/system/service?"+query({connection_id:active()}),{method:"POST",body:{name,action:normalized,confirm_target}});toast("Service "+normalized+" requested.");$("#system-output").textContent=d.output||"Service action completed.";}catch(e){toast(e.message,true);}
   }
   async function remotePowerAction(){
-    const action=(prompt("Type reboot or shutdown:")||"").toLowerCase();if(!["reboot","shutdown"].includes(action))return;
+    const choice=await askForm({title:"Power action",submit:"Continue",danger:true,fields:[{name:"action",label:"Action",type:"select",options:["reboot","shutdown"]}]});
+    if(!choice)return;const action=choice.action;
     try{
       const identity=await api("/api/system/identity?"+query({connection_id:active()}));
       const phrase=action.toUpperCase()+" "+identity.hostname;
-      const typed=prompt("Type exactly to confirm: "+phrase);
-      if(typed!==phrase)return;
-      if(!confirm("Schedule "+action+" for host "+identity.hostname+"? This interrupts all remote workloads."))return;
+      if(!await askForm({title:"Schedule "+action+"?",message:"This interrupts all remote workloads. Type exactly: "+phrase,submit:"Schedule "+action,danger:true,fields:[{name:"typed",label:"Confirmation",match:phrase}]}))return;
       const d=await api("/api/system/power?"+query({connection_id:active()}),{method:"POST",body:{action,confirm_target:identity.hostname,confirm_phrase:phrase}});
       toast("Power action scheduled for "+identity.hostname);$("#system-output").textContent=d.output||"Power action scheduled.";
     }catch(e){toast(e.message,true);}
@@ -373,12 +395,12 @@
   }
   function formatBytes(n){if(!n)return"0 B";const u=["B","KB","MB","GB"];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),3);return (n/Math.pow(1024,i)).toFixed(i?1:0)+" "+u[i];}
   async function openEditor(path){try{const d=await api("/api/files/read?"+query({connection_id:active(),path}));state.editingPath=d.path;$("#editor-title").textContent=d.path;$("#editor-content").value=d.content;$("#editor-dialog").showModal();}catch(e){toast(e.message,true);}}
-  $("#editor-form").addEventListener("submit",async e=>{e.preventDefault();if(!confirm("Save changes to "+state.editingPath+" on the remote host?"))return;try{await api("/api/files/write?"+query({connection_id:active()}),{method:"POST",body:{path:state.editingPath,content:$("#editor-content").value,confirm:true}});$("#editor-dialog").close();toast("Remote file saved.");await loadFiles();}catch(err){toast(err.message,true);}});
+  $("#editor-form").addEventListener("submit",async e=>{e.preventDefault();if(e.submitter?.value==="cancel"){$("#editor-dialog").close();return;}if(!await confirmAction("Save changes?",state.editingPath))return;try{await api("/api/files/write?"+query({connection_id:active()}),{method:"POST",body:{path:state.editingPath,content:$("#editor-content").value,confirm:true}});$("#editor-dialog").close();toast("Remote file saved.");await loadFiles();}catch(err){toast(err.message,true);}});
   async function uploadFile(event){
     const file=event.target.files?.[0];event.target.value="";if(!file)return;
     if(file.size>8_000_000){toast("Uploads are limited to 8 MB.",true);return;}
     const path=(state.filePath.replace(/\/$/,"")+"/"+file.name).replace(/^\/\//,"/");
-    if(!confirm("Upload "+file.name+" to "+path+"? An existing file will be overwritten."))return;
+    if(!await confirmAction("Upload "+file.name+"?","To "+path+". An existing file will be overwritten.",true,"Upload"))return;
     try{
       const bytes=new Uint8Array(await file.arrayBuffer());let binary="";
       for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
@@ -395,9 +417,9 @@
     }catch(e){toast(e.message,true);}
   }
   async function renameFile(path){
-    const name=prompt("New file name or destination path:",path);if(!name||name===path)return;
+    const v=await askForm({title:"Rename file",message:path,submit:"Rename",fields:[{name:"name",label:"New name or destination path",value:path}]});
+    if(!v||v.name===path)return;const name=v.name;
     const destination=name.startsWith("/")?name:(state.filePath.replace(/\/$/,"")+"/"+name);
-    if(!confirm("Rename "+path+" to "+destination+"?"))return;
     try{await api("/api/files/rename?"+query({connection_id:active()}),{method:"POST",body:{source:path,destination,confirm:true}});toast("File renamed.");await loadFiles();}catch(e){toast(e.message,true);}
   }
   async function searchFiles(){
@@ -413,8 +435,8 @@
       $("#file-results").querySelectorAll("[data-download-file]").forEach(b=>b.addEventListener("click",()=>downloadFile(b.dataset.downloadFile)));
     }catch(e){$("#file-results").innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
-  async function deleteFile(path){if(!confirm("Permanently delete remote file "+path+"?"))return;try{await api("/api/files/delete?"+query({connection_id:active()}),{method:"POST",body:{path,confirm:true}});toast("File deleted.");await loadFiles();}catch(e){toast(e.message,true);}}
-  async function makeFolder(){const name=prompt("New folder name:");if(!name)return;const path=(state.filePath.replace(/\/$/,"")+"/"+name).replace(/^\/\//,"/");if(!confirm("Create remote folder "+path+"?"))return;try{await api("/api/files/mkdir?"+query({connection_id:active()}),{method:"POST",body:{path,confirm:true}});toast("Folder created.");await loadFiles();}catch(e){toast(e.message,true);}}
+  async function deleteFile(path){if(!await confirmAction("Delete file permanently?",path,true,"Delete"))return;try{await api("/api/files/delete?"+query({connection_id:active()}),{method:"POST",body:{path,confirm:true}});toast("File deleted.");await loadFiles();}catch(e){toast(e.message,true);}}
+  async function makeFolder(){const v=await askForm({title:"New folder",submit:"Create",fields:[{name:"name",label:"Folder name"}]});if(!v)return;const name=v.name;const path=(state.filePath.replace(/\/$/,"")+"/"+name).replace(/^\/\//,"/");try{await api("/api/files/mkdir?"+query({connection_id:active()}),{method:"POST",body:{path,confirm:true}});toast("Folder created.");await loadFiles();}catch(e){toast(e.message,true);}}
   async function renderTerminal(){
     if(!requireHost()){content.innerHTML=heading("Terminal","Connect to a host first.")+empty("No host connected","Terminal commands run on the selected remote machine.");return;}
     let settings={};try{settings=await api("/api/settings");}catch(e){}
@@ -426,13 +448,13 @@
     $("#terminal-stream-close").addEventListener("click",closeInteractiveTerminal);
     $("#terminal-stream-send").addEventListener("click",sendTerminalInput);
     $("#terminal-stream-input").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();sendTerminalInput();}});
-    $("#terminal-form").addEventListener("submit",async e=>{e.preventDefault();const command=$("#terminal-command").value.trim();if(!command)return;if(!confirm("Execute this command on the remote host?\n\n"+command))return;$("#terminal-status").textContent="Running…";try{const d=await api("/api/terminal/execute?"+query({connection_id:active()}),{method:"POST",body:{command,confirm:true}});$("#terminal-output").textContent=d.stdout+(d.stderr?"\n"+d.stderr:"");$("#terminal-status").textContent="Exit code "+d.exit_code; }catch(err){$("#terminal-output").textContent=err.message;$("#terminal-status").textContent="Failed";}});
+    $("#terminal-form").addEventListener("submit",async e=>{e.preventDefault();const command=$("#terminal-command").value.trim();if(!command)return;if(!await confirmAction("Execute on the remote host?",command,true,"Run"))return;$("#terminal-status").textContent="Running…";try{const d=await api("/api/terminal/execute?"+query({connection_id:active()}),{method:"POST",body:{command,confirm:true}});$("#terminal-output").textContent=d.stdout+(d.stderr?"\n"+d.stderr:"");$("#terminal-status").textContent="Exit code "+d.exit_code; }catch(err){$("#terminal-output").textContent=err.message;$("#terminal-status").textContent="Failed";}});
   }
   function startInteractiveTerminal(){
     if(state.terminalSocket && state.terminalSocket.readyState===WebSocket.OPEN)return;
     const scheme=location.protocol==="https:"?"wss:":"ws:";
     const socket=new WebSocket(scheme+"//"+location.host+"/api/terminal/ws?"+query({connection_id:active()}));
-    state.terminalSocket=socket;$("#terminal-stream-status").textContent="Connecting…";
+    state.terminalSocket=socket;state.terminalRaw="";$("#terminal-stream-output").textContent="";$("#terminal-stream-status").textContent="Connecting…";
     socket.addEventListener("open",()=>socket.send(JSON.stringify({token:state.token})));
     socket.addEventListener("message",event=>{
       let message;try{message=JSON.parse(event.data);}catch(e){return;}
@@ -440,7 +462,7 @@
         $("#terminal-stream-status").textContent="Connected";
         $("#terminal-stream-input").disabled=false;$("#terminal-stream-send").disabled=false;$("#terminal-stream-close").disabled=false;$("#terminal-stream-start").disabled=true;
       }else if(message.type==="output"){
-        const output=$("#terminal-stream-output");output.textContent=(output.textContent+message.data).slice(-200000);output.scrollTop=output.scrollHeight;
+        const output=$("#terminal-stream-output");state.terminalRaw=(state.terminalRaw+message.data).slice(-200000);output.textContent=terminalText(state.terminalRaw);output.scrollTop=output.scrollHeight;
       }else if(message.type==="exit"){
         $("#terminal-stream-status").textContent="Exited ("+message.code+")";closeInteractiveTerminal(false);
       }else if(message.type==="error"){toast(message.message||"Terminal error",true);}
@@ -491,17 +513,17 @@
     $("#logout").addEventListener("click",()=>{if(state.terminalSocket)closeInteractiveTerminal();state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
   }
   function openConnect(){if(!state.token){$("#token-dialog").showModal();return;}$("#connect-dialog").showModal();}
-  async function disconnect(id){if(!confirm("Disconnect this SSH session?"))return;try{await api("/api/connections/"+encodeURIComponent(id),{method:"DELETE"});if(state.active===id)state.active="";toast("SSH session disconnected.");await render();}catch(e){toast(e.message,true);}}
+  async function disconnect(id){if(!await confirmAction("Disconnect this SSH session?","",true,"Disconnect"))return;try{await api("/api/connections/"+encodeURIComponent(id),{method:"DELETE"});if(state.active===id)state.active="";toast("SSH session disconnected.");await render();}catch(e){toast(e.message,true);}}
   $("#connect-form").addEventListener("submit",async e=>{
-    e.preventDefault();const form=new FormData(e.currentTarget);const key=form.get("auth_type")==="key";
+    e.preventDefault();const formElement=e.currentTarget;if(e.submitter?.value==="cancel"){$("#connect-dialog").close();return;}const form=new FormData(formElement);const key=form.get("auth_type")==="key";
     const body={host:form.get("host"),port:Number(form.get("port")),username:form.get("username")};
     if(key){body.private_key=form.get("private_key");body.passphrase=form.get("passphrase")||null;}else body.password=form.get("password");
     $("#connect-submit").disabled=true;$("#connect-submit").textContent="Connecting…";
-    try{const d=await api("/api/connections",{method:"POST",body});state.active=d.id;$("#connect-dialog").close();e.currentTarget.reset();$("#connect-form [name=port]").value="22";toast("Connected to "+d.host);await render();}
+    try{const d=await api("/api/connections",{method:"POST",body});state.active=d.id;$("#connect-dialog").close();formElement.reset();$("#connect-form [name=port]").value="22";toast("Connected to "+d.host);await render();}
     catch(err){toast(err.message,true);}finally{$("#connect-submit").disabled=false;$("#connect-submit").textContent="Establish SSH session";$("#connect-form [name=password]").value="";$("#connect-form [name=private_key]").value="";$("#connect-form [name=passphrase]").value="";}
   });
   $("#auth-type").addEventListener("change",e=>{const key=e.target.value==="key";$("#password-field").classList.toggle("hidden",key);$("#key-field").classList.toggle("hidden",!key);$("#passphrase-field").classList.toggle("hidden",!key);});
-  $("#token-form").addEventListener("submit",async e=>{e.preventDefault();const token=$("#token-input").value.trim();if(!token)return;state.token=token;try{await api("/api/connections");sessionStorage.setItem("kubedock_token",token);$("#token-dialog").close();$("#token-input").value="";toast("Access token verified.");await render();}catch(err){state.token="";toast(err.message,true);}});
+  $("#token-form").addEventListener("submit",async e=>{e.preventDefault();if(e.submitter?.value==="cancel"){$("#token-dialog").close();return;}const token=$("#token-input").value.trim();if(!token)return;state.token=token;try{await api("/api/connections");sessionStorage.setItem("kubedock_token",token);$("#token-dialog").close();$("#token-input").value="";toast("Access token verified.");await render();}catch(err){state.token="";toast(err.message,true);}});
   $("#token-button").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
   $("#quick-connect").addEventListener("click",openConnect);
   $("#navigation").addEventListener("click",e=>{const a=e.target.closest("[data-page]");if(!a)return;e.preventDefault();history.replaceState(null,"","#"+a.dataset.page);setPage(a.dataset.page);});
