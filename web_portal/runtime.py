@@ -16,7 +16,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 import paramiko
 
@@ -40,6 +40,7 @@ class SSHConnection:
     port: int
     username: str
     client: paramiko.SSHClient
+    owner: str = ""
     connected_at: float = field(default_factory=time.time)
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -47,7 +48,9 @@ class SSHConnection:
 class SSHRuntime:
     """Thread-safe registry of explicitly-created SSH sessions."""
 
-    def __init__(self) -> None:
+    def __init__(self, owner: Callable[[], str] = lambda: "local") -> None:
+        # Returns the user making the current request. Sessions are private to them.
+        self._owner = owner
         self._connections: dict[str, SSHConnection] = {}
         self._pending: dict[tuple[str, int], int] = {}
         self._lock = threading.RLock()
@@ -67,6 +70,9 @@ class SSHRuntime:
             raise ValueError("SSH port must be between 1 and 65535")
         if not password and not private_key:
             raise ValueError("Provide a password or a private key")
+        owner = self._owner()
+        if not owner:
+            raise NotConnected("Sign in before connecting to a host")
         client = paramiko.SSHClient()
         client.load_system_host_keys()
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
@@ -98,7 +104,7 @@ class SSHRuntime:
         with self._lock:
             active_for_host = sum(
                 1 for item in self._connections.values()
-                if item.host.lower() == host.lower() and item.port == int(port)
+                if item.owner == owner and item.host.lower() == host.lower() and item.port == int(port)
             )
             pending_for_host = self._pending.get(host_key, 0)
             if active_for_host + pending_for_host >= 5:
@@ -113,7 +119,7 @@ class SSHRuntime:
                 raise RuntimeError("SSH transport did not become active")
             connection = SSHConnection(
                 id=uuid.uuid4().hex, host=host, port=int(port),
-                username=username, client=client,
+                username=username, client=client, owner=owner,
             )
             with self._lock:
                 self._connections[connection.id] = connection
@@ -132,7 +138,7 @@ class SSHRuntime:
     def get(self, connection_id: str) -> SSHConnection:
         with self._lock:
             connection = self._connections.get(str(connection_id))
-        if connection is None:
+        if connection is None or connection.owner != self._owner():
             raise NotConnected("SSH connection not found")
         transport = connection.client.get_transport()
         if transport is None or not transport.is_active():
@@ -150,7 +156,8 @@ class SSHRuntime:
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
-            items = list(self._connections.values())
+            owner = self._owner()
+            items = [item for item in self._connections.values() if item.owner == owner]
         result = []
         stale = []
         for item in items:
@@ -168,7 +175,10 @@ class SSHRuntime:
 
     def disconnect(self, connection_id: str) -> None:
         with self._lock:
-            connection = self._connections.pop(str(connection_id), None)
+            connection = self._connections.get(str(connection_id))
+            if connection is None or connection.owner != self._owner():
+                return
+            del self._connections[connection.id]
         if connection:
             connection.client.close()
 

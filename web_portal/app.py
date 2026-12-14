@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import _CURRENT_ROLE, _CURRENT_USER, _match_token, router, runtime
+from .api import _CURRENT_ROLE, _CURRENT_USER, _session_from_header, router, runtime
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -26,10 +26,9 @@ app = FastAPI(
 )
 @app.middleware("http")
 async def bind_audit_identity(request, call_next):
-    scheme, _, supplied = request.headers.get("Authorization", "").partition(" ")
-    matched = _match_token(supplied) if scheme.lower() == "bearer" else None
-    username = matched[0] if matched else "unauthenticated"
-    role = matched[1] if matched else "viewer"
+    user = _session_from_header(request.headers.get("Authorization"))
+    username = user["sub"] if user else ""
+    role = "admin" if user else "viewer"
     user_token = _CURRENT_USER.set(username)
     role_token = _CURRENT_ROLE.set(role)
     try:

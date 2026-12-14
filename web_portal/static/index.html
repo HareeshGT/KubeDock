@@ -25,7 +25,7 @@
       </nav>
       <div class="sidebar-bottom">
         <div class="connection-indicator"><i id="connection-dot"></i><span id="connection-label">No active host</span></div>
-        <button class="button button-quiet button-full" id="token-button">Access token</button>
+        <button class="button button-quiet button-full" id="account-button">Sign in</button>
         <div class="version">KubeDock Web · Standalone</div>
       </div>
     </aside>
@@ -69,13 +69,11 @@
     </form>
   </dialog>
 
-  <dialog id="token-dialog" class="dialog">
-    <form id="token-form" method="dialog">
-      <div class="dialog-head"><div><span class="eyebrow">SECURE ACCESS</span><h2>KubeDock access token</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="Close">×</button></div>
-      <p class="muted">Enter the server-side <code>KUBEDOCK_WEB_TOKEN</code>. It is held in this browser tab's session storage only.</p>
-      <label>Bearer token<input id="token-input" type="password" autocomplete="off" required></label>
-      <div class="dialog-actions"><button class="button button-quiet" value="cancel" formnovalidate>Cancel</button><button class="button button-primary" id="token-save">Verify token</button></div>
-    </form>
+  <dialog id="signin-dialog" class="dialog">
+    <div class="dialog-head"><div><span class="eyebrow">SECURE ACCESS</span><h2>Sign in to KubeDock</h2></div></div>
+    <p class="muted">Use your Google account. You see only the hosts you added.</p>
+    <div id="google-button"></div>
+    <p id="signin-message" class="muted" role="status"></p>
   </dialog>
   <script src="/assets/terminal_text.js" defer></script>
   <script src="/assets/app.js" defer></script>

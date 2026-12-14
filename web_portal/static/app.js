@@ -2,7 +2,7 @@
   "use strict";
   const $ = (selector, root = document) => root.querySelector(selector);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-  const state = { page:"overview", token:sessionStorage.getItem("kubedock_token") || "", role:"viewer", theme:localStorage.getItem("kubedock_theme")||"midnight", connections:[], active:"", kubeContext:"", terminalSocket:null, terminalRaw:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
+  const state = { page:"overview", token:localStorage.getItem("kubedock_session") || "", role:"viewer", theme:localStorage.getItem("kubedock_theme")||"midnight", connections:[], active:"", kubeContext:"", terminalSocket:null, terminalRaw:"", filePath:"", fileRoot:"", editingPath:"", shellEnabled:false };
   const content = $("#page-content");
   const toast = (message, error = false) => {
     const el = $("#toast"); el.textContent = message; el.className = "toast show" + (error ? " error" : "");
@@ -42,7 +42,7 @@
   }
   const confirmAction = async (title, message = "", danger = false, submit = "Confirm") => (await askForm({title, message, danger, submit})) !== null;
   async function api(path, options = {}) {
-    if (!state.token) { $("#token-dialog").showModal(); throw new Error("Enter the KubeDock access token first."); }
+    if (!state.token) { openSignIn(); throw new Error("Sign in with Google first."); }
     const headers = new Headers(options.headers || {});
     headers.set("Authorization", "Bearer " + state.token);
     if (options.body && typeof options.body !== "string") {
@@ -50,9 +50,49 @@
     }
     const response = await fetch(path, {...options, headers});
     const data = await response.json().catch(() => ({}));
-    if (response.status === 401) { state.token = ""; sessionStorage.removeItem("kubedock_token"); $("#token-dialog").showModal(); }
+    if (response.status === 401) { clearSession(); openSignIn(); }
     if (!response.ok) throw new Error(data.detail || ("Request failed (" + response.status + ")"));
     return data;
+  }
+  function clearSession(){state.token="";state.connections=[];state.active="";localStorage.removeItem("kubedock_session");$("#active-connection").innerHTML='<option value="">Select host</option>';}
+  let googleReady = null;
+  function loadGoogle(){
+    if(!googleReady)googleReady=new Promise((resolve,reject)=>{const s=document.createElement("script");s.src="https://accounts.google.com/gsi/client";s.async=true;s.onload=resolve;s.onerror=()=>{googleReady=null;s.remove();reject(new Error("Could not load Google sign-in. Check your internet connection."));};document.head.appendChild(s);});
+    return googleReady;
+  }
+  async function openSignIn(){
+    const dialog=$("#signin-dialog"),message=$("#signin-message");
+    if(!dialog.open)dialog.showModal();
+    message.textContent="";
+    try{
+      const config=await (await fetch("/api/auth/config")).json();
+      if(!config.configured)throw new Error("The server needs KUBEDOCK_GOOGLE_CLIENT_ID and KUBEDOCK_ALLOWED_EMAILS.");
+      await loadGoogle();
+      google.accounts.id.initialize({client_id:config.client_id,callback:finishSignIn});
+      google.accounts.id.renderButton($("#google-button"),{theme:"filled_blue",size:"large",width:280});
+    }catch(e){message.textContent=e.message;}
+  }
+  async function finishSignIn(result){
+    const response=await fetch("/api/auth/google",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:result.credential})});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok){$("#signin-message").textContent=data.detail||"Sign-in failed.";return;}
+    state.token=data.token;localStorage.setItem("kubedock_session",data.token);$("#signin-dialog").close();toast("Signed in as "+data.email);await render();
+  }
+  async function signOut(){
+    if(state.terminalSocket)closeInteractiveTerminal();
+    try{await api("/api/auth/logout",{method:"POST"});}catch(e){}
+    clearSession();window.google?.accounts.id.disableAutoSelect();location.reload();
+  }
+  async function loadMachines(){
+    const box=$("#machine-list");
+    try{
+      const items=(await api("/api/machines")).items;
+      box.innerHTML=items.length?items.map(m=>'<div class="host-card"><div><strong>'+esc(m.alias||m.username+"@"+m.host)+'</strong><small>'+esc(m.username+"@"+m.host+" · SSH "+m.port)+'</small></div><div class="table-actions"><button class="button button-xs" data-machine-connect="'+m.id+'">Connect</button><button class="button button-xs" data-machine-rename="'+m.id+'">Rename</button><button class="button button-xs button-danger" data-machine-remove="'+m.id+'">Remove</button></div></div>').join(""):empty("No saved hosts","Hosts you connect to are saved here.");
+      const find=id=>items.find(m=>String(m.id)===id);
+      box.querySelectorAll("[data-machine-connect]").forEach(b=>b.addEventListener("click",()=>{const m=find(b.dataset.machineConnect),form=$("#connect-form");form.reset();form.elements.host.value=m.host;form.elements.port.value=m.port;form.elements.username.value=m.username;$("#auth-type").dispatchEvent(new Event("change"));openConnect();}));
+      box.querySelectorAll("[data-machine-rename]").forEach(b=>b.addEventListener("click",async()=>{const m=find(b.dataset.machineRename);const v=await askForm({title:"Name this host",submit:"Save",fields:[{name:"alias",label:"Name",value:m.alias}]});if(!v)return;try{await api("/api/machines",{method:"POST",body:{alias:v.alias,host:m.host,port:m.port,username:m.username}});await loadMachines();}catch(e){toast(e.message,true);}}));
+      box.querySelectorAll("[data-machine-remove]").forEach(b=>b.addEventListener("click",async()=>{if(!await confirmAction("Remove this saved host?","",true,"Remove"))return;try{await api("/api/machines/"+b.dataset.machineRemove,{method:"DELETE"});await loadMachines();}catch(e){toast(e.message,true);}}));
+    }catch(e){box.innerHTML='<div class="notice">'+esc(e.message)+'</div>';}
   }
   const active = () => state.active || state.connections[0]?.id || "";
   const requireHost = () => { if (!active()) { toast("Connect to an SSH host first.", true); return false; } return true; };
@@ -102,12 +142,14 @@
     try {
       if (!state.token) {
         content.innerHTML = heading(pageTitle[state.page], "Connect to your infrastructure from a browser.") +
-          '<div class="hero-panel"><div><h2>Welcome to KubeDock Web</h2><p>Authenticate with the server access token, then connect to a remote host over SSH. Your credentials are held in memory for this session only.</p></div><button class="button button-primary" id="open-token">Enter access token</button></div>';
+          '<div class="hero-panel"><div><h2>Welcome to KubeDock Web</h2><p>Sign in with Google, then connect to a remote host over SSH. Your credentials are held in memory for this session only.</p></div><button class="button button-primary" id="open-signin">Sign in with Google</button></div>';
         return;
       }
       await refreshConnections();
       const access = await api("/api/settings");
       state.role = access.access_role || "viewer";
+      state.email = (await api("/api/auth/me")).email;
+      $("#account-button").textContent = "Sign out";
       const preferences = await api("/api/preferences");
       if (preferences.updated_at) state.theme = preferences.theme || state.theme;
       state.kubeContext = preferences.kube_context || state.kubeContext;
@@ -322,8 +364,9 @@
   async function renderCompute(){
     content.innerHTML=heading("Compute & SSH","Manage live remote sessions and inspect host health.",'<button class="button button-primary" id="compute-connect">＋ Connect host</button>')+
       '<div class="split"><section class="panel"><div class="panel-head"><div><h2>SSH sessions</h2><p>Credentials are not persisted by this web runtime.</p></div></div><div id="host-list"></div></section><section class="panel"><div class="panel-head"><div><h2>Host metrics</h2><p>Reported by remote Linux utilities.</p></div><button class="button button-xs" id="metrics-refresh">Refresh</button></div><div id="host-metrics">'+empty("Select a host","Host metrics appear here after connecting.")+'</div></section></div>'+
+      '<section class="panel"><div class="panel-head"><div><h2>My hosts</h2><p>Saved on the KubeDock computer, visible only to you. Passwords and keys are not saved.</p></div></div><div id="machine-list"></div></section>'+
       '<section class="panel"><div class="panel-head"><div><h2>System inspection</h2><p>Processes, services, ports, network, logs and packages on the active host.</p></div><div class="toolbar"><select id="system-kind"><option value="metrics">Metrics</option><option value="processes">Processes</option><option value="disk">Disk</option><option value="ports">Listening ports</option><option value="services">Services</option><option value="network">Network</option><option value="logs">System logs</option><option value="packages">Packages</option></select><button class="button button-primary" id="system-inspect">Inspect</button></div></div><div class="toolbar"><button class="button button-xs" id="terminate-process">Terminate PID</button><button class="button button-xs" id="service-action">Service action</button><button class="button button-xs button-danger" id="power-action">Reboot / shutdown</button></div><pre class="code-block" id="system-output">Select a system inspection.</pre></section>';
-    $("#compute-connect").classList.toggle("hidden",state.role==="viewer");$("#compute-connect").addEventListener("click",openConnect);$("#metrics-refresh").addEventListener("click",loadMetrics);
+    $("#compute-connect").classList.toggle("hidden",state.role==="viewer");$("#compute-connect").addEventListener("click",openConnect);$("#metrics-refresh").addEventListener("click",loadMetrics);loadMachines();
     $("#host-list").innerHTML=state.connections.length?state.connections.map(c=>'<div class="host-card"><div><strong>'+esc(c.username+"@"+c.host)+'</strong><small>'+esc("SSH "+c.port+" · "+new Date(c.connected_at*1000).toLocaleString())+'</small></div><div class="table-actions"><button class="button button-xs" data-select-host="'+esc(c.id)+'">Use</button>'+(state.role==="viewer"?'':'<button class="button button-xs button-danger" data-disconnect="'+esc(c.id)+'">Disconnect</button>')+'</div></div>').join(""):empty("No active sessions","Connect to a remote Linux machine.");
     $("#host-list").querySelectorAll("[data-select-host]").forEach(b=>b.addEventListener("click",()=>{state.active=b.dataset.selectHost;render();}));
     $("#host-list").querySelectorAll("[data-disconnect]").forEach(b=>b.addEventListener("click",()=>disconnect(b.dataset.disconnect)));
@@ -441,7 +484,7 @@
     if(!requireHost()){content.innerHTML=heading("Terminal","Connect to a host first.")+empty("No host connected","Terminal commands run on the selected remote machine.");return;}
     let settings={};try{settings=await api("/api/settings");}catch(e){}
     content.innerHTML=heading("Remote terminal","Run commands or open a streamed interactive SSH shell.")+
-      (settings.can_use_shell?'':'<div class="notice">Interactive shell is disabled for this token or by default. Set <code>KUBEDOCK_WEB_ALLOW_SHELL=1</code> and use an administrator token to enable it.</div>')+
+      (settings.can_use_shell?'':'<div class="notice">Interactive shell is disabled by default. Set <code>KUBEDOCK_WEB_ALLOW_SHELL=1</code> on the server to enable it.</div>')+
       '<section class="panel"><div class="panel-head"><div><h2>Interactive SSH shell</h2><p>Stream input and output over an authenticated WebSocket.</p></div><div class="table-actions"><span class="status warn" id="terminal-stream-status">Disconnected</span><button class="button button-primary" id="terminal-stream-start" '+(settings.can_use_shell?'':'disabled')+'>Start shell</button><button class="button" id="terminal-stream-close" disabled>Close</button></div></div><pre class="code-block" id="terminal-stream-output">Interactive terminal output will appear here.</pre><div class="toolbar" style="margin-top:12px"><input id="terminal-stream-input" placeholder="Type a command or terminal input" disabled><button class="button" id="terminal-stream-send" disabled>Send</button></div></section>'+
       '<section class="panel"><div class="panel-head"><div><h2>One-shot command runner</h2><p>Each execution is audited separately.</p></div></div><form id="terminal-form"><label>Command<textarea id="terminal-command" rows="4" placeholder="kubectl get pods -A" '+(settings.can_use_shell?'':'disabled')+'></textarea></label><div class="dialog-actions"><button class="button button-primary" '+(settings.can_use_shell?'':'disabled')+'>Run command</button></div></form></section><section class="panel"><div class="panel-head"><h2>Command output</h2><span class="small muted" id="terminal-status">No command executed</span></div><pre class="code-block" id="terminal-output">Output will appear here.</pre></section>';
     $("#terminal-stream-start").addEventListener("click",startInteractiveTerminal);
@@ -508,11 +551,11 @@
   async function renderSettings(){
     let d={};try{d=await api("/api/settings");}catch(e){}
     content.innerHTML=heading("Settings","Runtime configuration and security posture.")+
-      '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Access token</strong><small>Browser token stored in session storage</small></div><button class="button button-xs" id="change-token">Change</button></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.can_use_shell?"warn":"good")+'">'+(d.can_use_shell?"Enabled for this administrator":"Disabled for this session")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Appearance</div><select id="theme-select"><option value="midnight">Midnight</option><option value="cyberpunk">Cyberpunk Neon</option><option value="rose-gold">Rose Gold</option></select><div class="small muted" style="margin-top:12px">Current role</div><p>'+esc(d.access_role||"unknown")+'</p><div class="small muted">Access model</div><p>'+esc(d.multi_user_access?"Role-based access tokens":"Single administrator token")+'</p><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser&#39;s persistent storage.</div><button class="button button-danger" id="logout">Clear browser access token</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user&#39;s KubeDock data directory.</p>';
-    $("#theme-select").value=state.theme;$("#theme-select").addEventListener("change",e=>{applyTheme(e.target.value);savePreferences();});$("#change-token").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
-    $("#logout").addEventListener("click",()=>{if(state.terminalSocket)closeInteractiveTerminal();state.token="";sessionStorage.removeItem("kubedock_token");$("#token-dialog").showModal();render();});
+      '<div class="split"><section class="panel"><div class="panel-head"><h2>Web runtime</h2><span class="status good">Standalone</span></div><div class="host-card"><div><strong>SSH host-key policy</strong><small>Unknown keys are rejected</small></div><span class="status good">Strict</span></div><div class="host-card"><div><strong>Remote HTTPS</strong><small>Required for non-loopback clients</small></div><span class="status good">Enforced</span></div><div class="host-card"><div><strong>Signed in with Google</strong><small>'+esc(state.email||"")+'</small></div></div><div class="host-card"><div><strong>Remote shell</strong><small>Environment-controlled capability</small></div><span class="status '+(d.can_use_shell?"warn":"good")+'">'+(d.can_use_shell?"Enabled":"Disabled for this session")+'</span></div></section><section class="panel"><div class="panel-head"><h2>Configuration</h2></div><div class="small muted">Appearance</div><select id="theme-select"><option value="midnight">Midnight</option><option value="cyberpunk">Cyberpunk Neon</option><option value="rose-gold">Rose Gold</option></select><div class="small muted">Remote file root</div><p>'+esc(d.file_root||"Not available")+'</p><div class="small muted">AI provider integration</div><p>'+esc(d.ai_provider||"Not available")+'</p><div class="small muted">Transport</div><p>'+esc(d.remote_transport||"Not available")+'</p><div class="notice info">Set server environment variables before startup. Secrets are never written to this browser&#39;s persistent storage.</div><button class="button button-danger" id="logout">Sign out</button></section></div><p class="footer-note">SSH sessions and credentials exist only in server memory and are removed when the web process stops. Audit metadata is stored in the server user&#39;s KubeDock data directory.</p>';
+    $("#theme-select").value=state.theme;$("#theme-select").addEventListener("change",e=>{applyTheme(e.target.value);savePreferences();});
+    $("#logout").addEventListener("click",signOut);
   }
-  function openConnect(){if(!state.token){$("#token-dialog").showModal();return;}$("#connect-dialog").showModal();}
+  function openConnect(){if(!state.token){openSignIn();return;}$("#connect-dialog").showModal();}
   async function disconnect(id){if(!await confirmAction("Disconnect this SSH session?","",true,"Disconnect"))return;try{await api("/api/connections/"+encodeURIComponent(id),{method:"DELETE"});if(state.active===id)state.active="";toast("SSH session disconnected.");await render();}catch(e){toast(e.message,true);}}
   $("#connect-form").addEventListener("submit",async e=>{
     e.preventDefault();const formElement=e.currentTarget;if(e.submitter?.value==="cancel"){$("#connect-dialog").close();return;}const form=new FormData(formElement);const key=form.get("auth_type")==="key";
@@ -523,15 +566,14 @@
     catch(err){toast(err.message,true);}finally{$("#connect-submit").disabled=false;$("#connect-submit").textContent="Establish SSH session";$("#connect-form [name=password]").value="";$("#connect-form [name=private_key]").value="";$("#connect-form [name=passphrase]").value="";}
   });
   $("#auth-type").addEventListener("change",e=>{const key=e.target.value==="key";$("#password-field").classList.toggle("hidden",key);$("#key-field").classList.toggle("hidden",!key);$("#passphrase-field").classList.toggle("hidden",!key);});
-  $("#token-form").addEventListener("submit",async e=>{e.preventDefault();if(e.submitter?.value==="cancel"){$("#token-dialog").close();return;}const token=$("#token-input").value.trim();if(!token)return;state.token=token;try{await api("/api/connections");sessionStorage.setItem("kubedock_token",token);$("#token-dialog").close();$("#token-input").value="";toast("Access token verified.");await render();}catch(err){state.token="";toast(err.message,true);}});
-  $("#token-button").addEventListener("click",()=>{$("#token-input").value="";$("#token-dialog").showModal();});
+  $("#account-button").addEventListener("click",()=>state.token?signOut():openSignIn());
   $("#quick-connect").addEventListener("click",openConnect);
   $("#navigation").addEventListener("click",e=>{const a=e.target.closest("[data-page]");if(!a)return;e.preventDefault();history.replaceState(null,"","#"+a.dataset.page);setPage(a.dataset.page);});
   $("#active-connection").addEventListener("change",e=>{state.active=e.target.value;render();});
-  content.addEventListener("click",e=>{if(e.target.id==="open-token")$("#token-dialog").showModal();const link=e.target.closest(".module-link");if(link){const p=link.getAttribute("href").slice(1);setPage(p);}});
+  content.addEventListener("click",e=>{if(e.target.id==="open-signin")openSignIn();const link=e.target.closest(".module-link");if(link){const p=link.getAttribute("href").slice(1);setPage(p);}});
   $("#connect-dialog").addEventListener("click",e=>{if(e.target===e.currentTarget)e.currentTarget.close();});
   const initial=location.hash.replace("#","");if(pageTitle[initial])state.page=initial;
   applyTheme(state.theme);
   setPage(state.page);
-  if(!state.token)$("#token-dialog").showModal();
+  if(!state.token)openSignIn();
 })();

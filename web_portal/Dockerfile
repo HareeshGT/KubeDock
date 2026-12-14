@@ -1,5 +1,5 @@
 # Build from the repository root:
-#   docker build -f web_portal/Dockerfile -t kubedock-web .
+#   docker build -f web_portal/Dockerfile -t kubedock-web web_portal
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextvars import ContextVar
-import hmac
 import ipaddress
 import json
 import os
@@ -24,29 +23,17 @@ import yaml
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from . import auth
 from .runtime import (
     NotConnected, RuntimeErrorBase, SSHRuntime, UnsafeOperation,
     json_command, safe_remote_path,
 )
 
 router = APIRouter(prefix="/api")
-runtime = SSHRuntime()
-_TOKEN = os.environ.get("KUBEDOCK_WEB_TOKEN", "")
-try:
-    _USER_TOKENS = json.loads(os.environ.get("KUBEDOCK_WEB_USERS", "{}"))
-except json.JSONDecodeError as exc:
-    raise RuntimeError("KUBEDOCK_WEB_USERS must be valid JSON") from exc
-if not isinstance(_USER_TOKENS, dict):
-    raise RuntimeError("KUBEDOCK_WEB_USERS must be a JSON object")
-if _USER_TOKENS and not any(
-    isinstance(config, dict)
-    and len(str(config.get("token", ""))) >= 32
-    and str(config.get("role", "viewer")).lower() in {"admin", "operator", "viewer"}
-    for config in _USER_TOKENS.values()
-):
-    raise RuntimeError("KUBEDOCK_WEB_USERS must contain at least one valid 32+ character token and role")
-_CURRENT_USER: ContextVar[str] = ContextVar("kubedock_web_user", default="single-admin")
-_CURRENT_ROLE: ContextVar[str] = ContextVar("kubedock_web_role", default="admin")
+# The signed-in Google account ID. Empty means nobody, which owns nothing.
+_CURRENT_USER: ContextVar[str] = ContextVar("kubedock_web_user", default="")
+_CURRENT_ROLE: ContextVar[str] = ContextVar("kubedock_web_role", default="viewer")
+runtime = SSHRuntime(owner=_CURRENT_USER.get)
 _AUDIT_DB = Path(os.environ.get(
     "KUBEDOCK_WEB_AUDIT_DB",
     str(Path.home() / ".kubedock" / "web_portal_audit.sqlite3"),
@@ -63,6 +50,17 @@ class ConnectRequest(BaseModel):
     password: str | None = Field(default=None, max_length=4096)
     private_key: str | None = Field(default=None, max_length=32768)
     passphrase: str | None = Field(default=None, max_length=4096)
+
+
+class GoogleSignInRequest(BaseModel):
+    credential: str = Field(min_length=20, max_length=8192)
+
+
+class MachineRequest(BaseModel):
+    alias: str = Field(default="", max_length=80)
+    host: str = Field(min_length=1, max_length=253, pattern=r"^\S+$")
+    port: int = Field(default=22, ge=1, le=65535)
+    username: str = Field(min_length=1, max_length=128)
 
 
 class ConfirmRequest(BaseModel):
@@ -186,28 +184,14 @@ class RenameRequest(ConfirmRequest):
     destination: str = Field(min_length=1, max_length=4096)
 
 
-def _match_token(supplied: str) -> tuple[str, str] | None:
-    if not supplied:
+def _session_from_header(authorization: str | None) -> dict[str, str] | None:
+    scheme, _, supplied = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer":
         return None
-    if _USER_TOKENS:
-        for username, config in _USER_TOKENS.items():
-            if not isinstance(config, dict):
-                continue
-            expected = str(config.get("token", ""))
-            role = str(config.get("role", "viewer")).lower()
-            if len(expected) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
-                if role in {"admin", "operator", "viewer"}:
-                    return str(username)[:128], role
-    elif len(_TOKEN) >= 32 and hmac.compare_digest(supplied.encode("utf-8"), _TOKEN.encode("utf-8")):
-        return "single-admin", "admin"
-    return None
+    return auth.find_session(_AUDIT_DB, supplied)
 
 
-def _require_token(
-    request: Request, authorization: str | None = Header(default=None)
-) -> None:
-    if not _USER_TOKENS and (not _TOKEN or len(_TOKEN) < 32):
-        raise HTTPException(503, "Set KUBEDOCK_WEB_TOKEN or configure KUBEDOCK_WEB_USERS with tokens of at least 32 characters")
+def _require_https(request: Request) -> None:
     client_host = request.client.host if request.client else ""
     try:
         peer = ipaddress.ip_address(client_host)
@@ -215,17 +199,23 @@ def _require_token(
         peer = None
     if request.url.scheme != "https" and not (peer and peer.is_loopback):
         raise HTTPException(403, "HTTPS is required for remote KubeDock access")
-    scheme, _, supplied = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not supplied:
-        raise HTTPException(401, "A valid KubeDock access token is required")
-    matched = _match_token(supplied)
-    if matched is None:
-        raise HTTPException(401, "A valid KubeDock access token is required")
-    matched_user, matched_role = matched
-    request.state.username = matched_user
-    request.state.role = matched_role
-    _CURRENT_USER.set(matched_user)
-    _CURRENT_ROLE.set(matched_role)
+
+
+def _require_token(
+    request: Request, authorization: str | None = Header(default=None)
+) -> None:
+    if not auth.is_configured():
+        raise HTTPException(503, "Set KUBEDOCK_GOOGLE_CLIENT_ID and KUBEDOCK_ALLOWED_EMAILS on the web server")
+    _require_https(request)
+    user = _session_from_header(authorization)
+    if user is None:
+        raise HTTPException(401, "Sign in with Google to continue")
+    # Each person works only with their own hosts, so they have full rights over them.
+    request.state.username = user["sub"]
+    request.state.role = "admin"
+    request.state.email = user["email"]
+    _CURRENT_USER.set(user["sub"])
+    _CURRENT_ROLE.set("admin")
 
 
 def _require_operator(
@@ -245,7 +235,10 @@ def _require_admin(
 def _connect_audit_db() -> sqlite3.Connection:
     _AUDIT_DB.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(_AUDIT_DB, timeout=5)
-    os.chmod(_AUDIT_DB, 0o600)
+    try:
+        os.chmod(_AUDIT_DB, 0o600)
+    except OSError:
+        pass  # Some mounted host folders do not support Unix permissions.
     return db
 
 
@@ -350,6 +343,92 @@ def health():
     return {"status": "ok", "application": "KubeDock Web", "runtime": "standalone-ssh"}
 
 
+def _machines_table(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS machines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
+        alias TEXT NOT NULL DEFAULT '', host TEXT NOT NULL, port INTEGER NOT NULL,
+        username TEXT NOT NULL, last_used REAL NOT NULL,
+        UNIQUE(owner, host, port, username))""")
+
+
+def _save_machine(host: str, port: int, username: str, alias: str = "") -> None:
+    """Remember a host for the signed-in user. Passwords and keys are never stored."""
+    with _connect_audit_db() as db:
+        _machines_table(db)
+        db.execute("""INSERT INTO machines(owner,alias,host,port,username,last_used)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(owner,host,port,username) DO UPDATE SET
+            alias=CASE WHEN excluded.alias='' THEN machines.alias ELSE excluded.alias END,
+            last_used=excluded.last_used""",
+            (_CURRENT_USER.get(), alias.strip(), host.strip(), port, username.strip(), time.time()))
+
+
+@router.get("/auth/config")
+def auth_config():
+    return {"client_id": auth.client_id(), "configured": auth.is_configured()}
+
+
+@router.post("/auth/google")
+def google_sign_in(request: Request, payload: GoogleSignInRequest):
+    if not auth.is_configured():
+        raise HTTPException(503, "Google sign-in is not configured on this server")
+    _require_https(request)
+    try:
+        user = auth.verify_google_credential(payload.credential)
+    except auth.AuthError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    db = _connect_audit_db()
+    try:
+        token = auth.create_session(db, user)
+    finally:
+        db.close()
+    return {"token": token, "email": user["email"], "name": user["name"]}
+
+
+@router.get("/auth/me", dependencies=[Depends(_require_token)])
+def auth_me(request: Request):
+    return {"email": request.state.email}
+
+
+@router.post("/auth/logout", dependencies=[Depends(_require_token)])
+def logout(authorization: str | None = Header(default=None)):
+    db = _connect_audit_db()
+    try:
+        auth.delete_session(db, (authorization or "").partition(" ")[2])
+    finally:
+        db.close()
+    for item in runtime.list():
+        runtime.disconnect(item["id"])
+    return {"status": "signed-out"}
+
+
+@router.get("/machines", dependencies=[Depends(_require_token)])
+def list_machines():
+    with _connect_audit_db() as db:
+        _machines_table(db)
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            "SELECT id,alias,host,port,username,last_used FROM machines "
+            "WHERE owner=? ORDER BY last_used DESC", (_CURRENT_USER.get(),)).fetchall()
+    return {"items": [dict(row) for row in rows]}
+
+
+@router.post("/machines", dependencies=[Depends(_require_operator)])
+def add_machine(payload: MachineRequest):
+    _save_machine(payload.host, payload.port, payload.username, payload.alias)
+    return {"ok": True}
+
+
+@router.delete("/machines/{machine_id}", dependencies=[Depends(_require_operator)])
+def delete_machine(machine_id: int):
+    with _connect_audit_db() as db:
+        _machines_table(db)
+        deleted = db.execute("DELETE FROM machines WHERE id=? AND owner=?",
+                             (machine_id, _CURRENT_USER.get())).rowcount
+    if not deleted:
+        raise HTTPException(404, "Saved host not found")
+    return {"ok": True}
+
+
 @router.get("/connections", dependencies=[Depends(_require_token)])
 def connections():
     return runtime.list()
@@ -360,6 +439,7 @@ def connect(payload: ConnectRequest):
     try:
         result = runtime.connect(**payload.model_dump(exclude_none=True))
         _audit(result["id"], "ssh", "connect", f'{result["username"]}@{result["host"]}:{result["port"]}', "succeeded")
+        _save_machine(result["host"], result["port"], result["username"])
         return result
     except Exception as exc:
         raise HTTPException(400, str(exc)[:500]) from exc
@@ -1183,6 +1263,7 @@ async def terminal_websocket(websocket: WebSocket):
     await websocket.accept()
     channel = None
     connection_id = websocket.query_params.get("connection_id", "")
+    opened = False
     try:
         client_host = websocket.client.host if websocket.client else ""
         try:
@@ -1195,16 +1276,17 @@ async def terminal_websocket(websocket: WebSocket):
         if os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() not in {"1", "true", "yes"}:
             await websocket.close(code=1008, reason="Remote shell is disabled")
             return
-        auth = await asyncio.wait_for(websocket.receive_json(), timeout=5)
-        matched = _match_token(str(auth.get("token", "")) if isinstance(auth, dict) else "")
-        if not matched or matched[1] != "admin":
-            await websocket.close(code=1008, reason="Administrator token required")
+        hello = await asyncio.wait_for(websocket.receive_json(), timeout=5)
+        user = auth.find_session(_AUDIT_DB, str(hello.get("token", "")) if isinstance(hello, dict) else "")
+        if user is None:
+            await websocket.close(code=1008, reason="Sign in required")
             return
-        _CURRENT_USER.set(matched[0])
-        _CURRENT_ROLE.set(matched[1])
+        _CURRENT_USER.set(user["sub"])
+        _CURRENT_ROLE.set("admin")
         connection = runtime.get(connection_id)
         channel = connection.client.invoke_shell(term="xterm", width=120, height=36)
         channel.settimeout(1.0)
+        opened = True
         _audit(connection_id, "terminal", "interactive-open", "interactive SSH shell", "succeeded")
         await websocket.send_json({"type": "ready", "message": "Interactive SSH session established"})
 
@@ -1265,7 +1347,7 @@ async def terminal_websocket(websocket: WebSocket):
                 channel.close()
             except Exception:
                 pass
-        if connection_id:
+        if opened:
             try:
                 _audit(connection_id, "terminal", "interactive-close", "interactive SSH shell", "closed")
             except Exception:
@@ -1284,7 +1366,7 @@ def operations(limit: int = 100):
             db.execute("ALTER TABLE operations ADD COLUMN username TEXT NOT NULL DEFAULT 'single-admin'")
         rows = db.execute(
             "SELECT id,timestamp,connection_id,username,category,action,target,status,error_code "
-            "FROM operations ORDER BY id DESC LIMIT ?", (bounded,)
+            "FROM operations WHERE username=? ORDER BY id DESC LIMIT ?", (_CURRENT_USER.get(), bounded)
         ).fetchall()
     return {"items": [dict(row) for row in rows]}
 
@@ -1687,11 +1769,9 @@ def settings():
     return {
         "remote_shell_enabled": os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() in {"1", "true", "yes"},
         "file_root": _FILE_ROOT or "remote user's home directory",
-        "token_configured": bool(_TOKEN) or bool(_USER_TOKENS),
         "ssh_host_key_policy": "strict system known_hosts verification",
         "remote_transport": "HTTPS required for non-loopback clients",
         "ai_provider": (os.environ.get("KUBEDOCK_AI_MODEL", "not configured") if os.environ.get("KUBEDOCK_AI_API_KEY") else "not configured"),
-        "multi_user_access": bool(_USER_TOKENS),
         "access_role": _CURRENT_ROLE.get(),
         "can_operate": _CURRENT_ROLE.get() in {"admin", "operator"},
         "can_use_shell": _CURRENT_ROLE.get() == "admin" and os.environ.get("KUBEDOCK_WEB_ALLOW_SHELL", "").lower() in {"1", "true", "yes"},

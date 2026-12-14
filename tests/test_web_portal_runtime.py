@@ -6,17 +6,30 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from web_portal import api as web_api
 from web_portal.api import _ensure_mutable_namespace, _require_admin, _require_operator, _safe_sftp_path
 from web_portal.app import app
-from web_portal.runtime import SSHRuntime, UnsafeOperation, safe_remote_path
+from web_portal.runtime import SSHConnection, SSHRuntime, UnsafeOperation, safe_remote_path
+
+
+def signed_in(role_user):
+    """Patch session lookup so that `session-<name>` is a signed-in Google user."""
+    def find(database, token):
+        name = token.removeprefix("session-")
+        if name == token or name not in role_user:
+            return None
+        return {"sub": name, "email": name + "@example.com", "name": name}
+    return patch.multiple(web_api.auth, find_session=find, is_configured=lambda: True)
 
 
 class SafeRemotePathTests(unittest.TestCase):
@@ -124,40 +137,83 @@ class RoleBoundaryTests(unittest.TestCase):
         _require_admin(request)
 
 
-class WebAPIRoleTests(unittest.TestCase):
-    def test_viewer_can_read_settings_but_cannot_create_ssh_sessions(self):
-        token = "v" * 48
-        users = {"read-only": {"token": token, "role": "viewer"}}
-        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
-            with TestClient(app, base_url="https://testserver") as client:
-                headers = {"Authorization": "Bearer " + token}
-                settings = client.get("/api/settings", headers=headers)
-                self.assertEqual(settings.status_code, 200)
-                self.assertEqual(settings.json()["access_role"], "viewer")
-                response = client.post(
-                    "/api/connections",
-                    headers=headers,
-                    json={"host": "127.0.0.1", "username": "viewer", "password": "not-used"},
-                )
-                self.assertEqual(response.status_code, 403)
+class GoogleAuthTests(unittest.TestCase):
+    ENV = {"KUBEDOCK_GOOGLE_CLIENT_ID": "client.apps.googleusercontent.com",
+           "KUBEDOCK_ALLOWED_EMAILS": "alice@example.com, @team.test"}
 
-    def test_operator_cannot_use_administrator_terminal(self):
-        token = "o" * 48
-        users = {"ops": {"token": token, "role": "operator"}}
-        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
-            with TestClient(app, base_url="https://testserver") as client:
-                response = client.post(
-                    "/api/terminal/execute",
-                    params={"connection_id": "no-session", "command": "id", "confirm": "true"},
-                    headers={"Authorization": "Bearer " + token},
-                )
-                self.assertEqual(response.status_code, 403)
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patcher in (patch.object(web_api, "_AUDIT_DB", Path(folder.name) / "new" / "kd.sqlite3"),
+                        patch.dict(os.environ, self.ENV)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.client = TestClient(app, base_url="https://testserver")
 
-    def test_invalid_token_is_rejected(self):
-        with patch.object(web_api, "_USER_TOKENS", {}), patch.object(web_api, "_TOKEN", "a" * 48):
-            with TestClient(app, base_url="https://testserver") as client:
-                response = client.get("/api/settings", headers={"Authorization": "Bearer " + "b" * 48})
-                self.assertEqual(response.status_code, 401)
+    def sign_in(self, email, sub):
+        user = {"sub": sub, "email": email, "name": sub}
+        with patch.object(web_api.auth, "verify_google_credential", return_value=user):
+            response = self.client.post("/api/auth/google", json={"credential": "x" * 40})
+        return {"Authorization": "Bearer " + response.json()["token"]}
+
+    def test_requests_without_a_session_are_rejected(self):
+        for headers in ({}, {"Authorization": "Bearer made-up"}):
+            self.assertEqual(self.client.get("/api/machines", headers=headers).status_code, 401)
+
+    def test_nothing_works_without_an_allow_list(self):
+        with patch.dict(os.environ, {"KUBEDOCK_ALLOWED_EMAILS": ""}):
+            self.assertEqual(self.client.get("/api/machines").status_code, 503)
+
+    def test_allow_list_matches_addresses_and_domains(self):
+        self.assertTrue(web_api.auth.is_allowed("Alice@example.com"))
+        self.assertTrue(web_api.auth.is_allowed("bob@team.test"))
+        self.assertFalse(web_api.auth.is_allowed("bob@example.com"))
+        self.assertFalse(web_api.auth.is_allowed("bob@evilteam.test"))
+
+    def test_each_user_sees_only_their_own_hosts(self):
+        alice = self.sign_in("alice@example.com", "a")
+        bob = self.sign_in("bob@team.test", "b")
+        host = {"host": "10.0.0.1", "username": "ubuntu", "alias": "prod"}
+        self.assertEqual(self.client.post("/api/machines", headers=alice, json=host).status_code, 200)
+        saved = self.client.get("/api/machines", headers=alice).json()["items"]
+        self.assertEqual([item["alias"] for item in saved], ["prod"])
+        self.assertEqual(self.client.get("/api/machines", headers=bob).json()["items"], [])
+        url = "/api/machines/" + str(saved[0]["id"])
+        self.assertEqual(self.client.delete(url, headers=bob).status_code, 404)
+        self.assertEqual(self.client.delete(url, headers=alice).status_code, 200)
+
+    def test_live_sessions_are_private(self):
+        client = SimpleNamespace(get_transport=lambda: SimpleNamespace(is_active=lambda: True),
+                                 close=lambda: None)
+        web_api.runtime._connections["c1"] = SSHConnection("c1", "h", 22, "u", client, owner="a")
+        self.addCleanup(web_api.runtime._connections.clear)
+        alice = self.sign_in("alice@example.com", "a")
+        bob = self.sign_in("bob@team.test", "b")
+        self.assertEqual(len(self.client.get("/api/connections", headers=alice).json()), 1)
+        self.assertEqual(self.client.get("/api/connections", headers=bob).json(), [])
+        self.assertEqual(self.client.delete("/api/connections/c1", headers=bob).status_code, 404)
+        self.assertIn("c1", web_api.runtime._connections)
+
+    def test_logout_ends_the_session(self):
+        alice = self.sign_in("alice@example.com", "a")
+        self.assertEqual(self.client.post("/api/auth/logout", headers=alice).status_code, 200)
+        self.assertEqual(self.client.get("/api/machines", headers=alice).status_code, 401)
+
+    def test_removing_an_email_revokes_its_session(self):
+        alice = self.sign_in("alice@example.com", "a")
+        with patch.dict(os.environ, {"KUBEDOCK_ALLOWED_EMAILS": "@team.test"}):
+            self.assertEqual(self.client.get("/api/machines", headers=alice).status_code, 401)
+
+    def test_forged_google_token_is_refused(self):
+        key = SimpleNamespace(key=rsa.generate_private_key(65537, 2048).public_key())
+        forger = rsa.generate_private_key(65537, 2048)
+        forged = jwt.encode({"sub": "a", "email": "alice@example.com", "email_verified": True,
+                             "aud": self.ENV["KUBEDOCK_GOOGLE_CLIENT_ID"], "iss": "accounts.google.com",
+                             "iat": int(time.time()), "exp": int(time.time()) + 60}, forger, algorithm="RS256")
+        fake = SimpleNamespace(get_signing_key_from_jwt=lambda _: key)
+        with patch.object(web_api.auth, "_jwks", return_value=fake):
+            response = self.client.post("/api/auth/google", json={"credential": forged})
+        self.assertEqual(response.status_code, 403)
 
 
 class WebPortalStaticTests(unittest.TestCase):
@@ -175,8 +231,7 @@ class WebPortalStaticTests(unittest.TestCase):
 
 class ServerSideConfirmationTests(unittest.TestCase):
     def test_file_mutations_require_server_side_confirmation(self):
-        token = "f" * 48
-        users = {"admin": {"token": token, "role": "admin"}}
+        token = "session-u"
         headers = {"Authorization": "Bearer " + token}
         requests = [
             ("/api/files/write?connection_id=missing", {"path": "/tmp/file", "content": "x"}),
@@ -185,7 +240,7 @@ class ServerSideConfirmationTests(unittest.TestCase):
             ("/api/files/delete?connection_id=missing", {"path": "/tmp/file"}),
             ("/api/files/rename?connection_id=missing", {"source": "/tmp/a", "destination": "/tmp/b"}),
         ]
-        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""):
+        with signed_in({"u"}):
             with TestClient(app, base_url="https://testserver") as client:
                 for url, body in requests:
                     with self.subTest(url=url):
@@ -194,10 +249,9 @@ class ServerSideConfirmationTests(unittest.TestCase):
                         self.assertIn("confirmation", response.json()["detail"].lower())
 
     def test_terminal_command_is_post_body_and_requires_confirmation(self):
-        token = "t" * 48
-        users = {"admin": {"token": token, "role": "admin"}}
+        token = "session-u"
         headers = {"Authorization": "Bearer " + token}
-        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""), patch.dict(os.environ, {"KUBEDOCK_WEB_ALLOW_SHELL": "1"}):
+        with signed_in({"u"}), patch.dict(os.environ, {"KUBEDOCK_WEB_ALLOW_SHELL": "1"}):
             with TestClient(app, base_url="https://testserver") as client:
                 response = client.post(
                     "/api/terminal/execute?connection_id=missing",
@@ -210,8 +264,7 @@ class ServerSideConfirmationTests(unittest.TestCase):
 
 class ApplyYamlTests(unittest.TestCase):
     def test_validated_manifest_is_the_one_applied(self):
-        token = "t" * 48
-        users = {"operator": {"token": token, "role": "operator"}}
+        token = "session-u"
         sent = []
 
         def execute(connection_id, command, timeout=30, input_data=None):
@@ -219,7 +272,7 @@ class ApplyYamlTests(unittest.TestCase):
             return {"exit_code": 0, "stdout": "configmap/demo created", "stderr": ""}
 
         manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n"
-        with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""), \
+        with signed_in({"u"}), \
                 patch.object(web_api.runtime, "execute", execute), patch.object(web_api, "_audit"), \
                 patch.object(web_api, "_kube_prefix", return_value=""):
             with TestClient(app, base_url="https://testserver") as client:
@@ -237,11 +290,10 @@ class ApplyYamlTests(unittest.TestCase):
 
 class PreferencesTests(unittest.TestCase):
     def test_first_read_creates_missing_data_directory(self):
-        token = "t" * 48
-        users = {"viewer": {"token": token, "role": "viewer"}}
+        token = "session-u"
         with tempfile.TemporaryDirectory() as home:
             database = Path(home) / "not-yet-created" / "audit.sqlite3"
-            with patch.object(web_api, "_USER_TOKENS", users), patch.object(web_api, "_TOKEN", ""), patch.object(web_api, "_AUDIT_DB", database):
+            with signed_in({"u"}), patch.object(web_api, "_AUDIT_DB", database):
                 with TestClient(app, base_url="https://testserver") as client:
                     response = client.get("/api/preferences", headers={"Authorization": "Bearer " + token})
                     self.assertEqual(response.status_code, 200)
